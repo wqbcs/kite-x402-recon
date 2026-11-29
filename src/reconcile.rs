@@ -326,6 +326,33 @@ impl Reconciler {
             return finding;
         }
 
+        // A ledger that records which chain and token paid is telling the audit
+        // where to look. Judging such a record against a different chain would
+        // report "no such transfer" and blame the money for a mismatch that is
+        // in the configuration, so the record is refused instead — unknown, with
+        // a reason naming both sides.
+        if let Some(network) = record.network.as_ref() {
+            let configured_chain = self.chain.chain_id();
+            if network.chain_id != 0 && network.chain_id != configured_chain {
+                finding.reason = format!(
+                    "record reports chain {} but this audit reads chain {}; a settlement cannot be \
+                     verified on another chain — re-run with the matching configuration",
+                    network.chain_id, configured_chain
+                );
+                return finding;
+            }
+            let declared_token = network.token_address.trim();
+            if !declared_token.is_empty() && !declared_token.eq_ignore_ascii_case(self.token.trim())
+            {
+                finding.reason = format!(
+                    "record reports token {declared_token} but this audit reads token {} on chain \
+                     {configured_chain}; re-run with the matching configuration",
+                    self.token.trim()
+                );
+                return finding;
+            }
+        }
+
         let observed = match record.observed_unix() {
             Ok(value) => value,
             Err(e) => {
@@ -571,7 +598,7 @@ mod tests {
     use crate::chain::Receipt;
     use crate::ledger::MemoryLedger;
     use crate::mock::{in_memory, transfer};
-    use crate::model::{parse_rfc3339, LedgerRecord};
+    use crate::model::{parse_rfc3339, LedgerRecord, NetworkInfo};
 
     use super::*;
 
@@ -807,6 +834,72 @@ mod tests {
         };
         assert_eq!(report.summary.unknown, 2);
         assert!(report.records.iter().all(|r| !r.reason.is_empty()));
+    }
+
+    #[test]
+    fn a_record_that_names_another_chain_or_token_is_unknown_not_pending() {
+        // The same hash is confirmed on the configured chain, so a record that
+        // points somewhere else must not be read as "no transfer found": that
+        // would blame the money for a configuration mismatch.
+        let chain = in_memory(
+            2368,
+            1_000,
+            vec![(
+                HASH.to_string(),
+                Receipt {
+                    status: true,
+                    block_number: 990,
+                    logs: vec![transfer(HASH, 990, PAYER, RECEIVER, 10_000)],
+                },
+            )],
+            vec![],
+        );
+        let mut elsewhere = record("inv_other_chain", "10000", Some(HASH));
+        elsewhere.network = Some(NetworkInfo {
+            chain_id: 2366,
+            token_address: TOKEN.to_string(),
+            token_decimals: 6,
+        });
+        let mut other_token = record("inv_other_token", "10000", Some(HASH));
+        other_token.network = Some(NetworkInfo {
+            chain_id: 2368,
+            token_address: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
+            token_decimals: 6,
+        });
+        let mut matching = record("inv_matching", "10000", Some(HASH));
+        matching.network = Some(NetworkInfo {
+            chain_id: 2368,
+            token_address: TOKEN.to_string(),
+            token_decimals: 6,
+        });
+        let ledger = MemoryLedger::new(vec![elsewhere, other_token, matching]);
+        let report = block_on(reconciler(chain, 1).report(&ledger, now()));
+        let report = match report {
+            Ok(report) => report,
+            Err(e) => panic!("reconcile failed: {e}"),
+        };
+
+        assert_eq!(report.records[0].outcome, Outcome::Unknown);
+        assert!(
+            report.records[0].reason.contains("chain 2366"),
+            "{}",
+            report.records[0].reason
+        );
+        assert!(
+            report.records[0].reason.contains("chain 2368"),
+            "{}",
+            report.records[0].reason
+        );
+        assert_eq!(report.records[1].outcome, Outcome::Unknown);
+        assert!(
+            report.records[1].reason.contains("token"),
+            "{}",
+            report.records[1].reason
+        );
+        // A record that names the configured network is judged normally.
+        assert_eq!(report.records[2].outcome, Outcome::Matched);
+        assert_eq!(report.summary.mismatched, 0);
+        assert_eq!(report.summary.pending, 0);
     }
 
     #[test]

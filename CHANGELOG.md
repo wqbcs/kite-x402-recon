@@ -66,8 +66,6 @@ All notable changes to this project are documented here. Format follows
   in text and a provenance line in Markdown: a verdict now carries the block range it was derived
   from, so "no transfer found" can be distinguished from "the search stopped too early".
 
-### Added
-
 - `GET /api/v1/reconcile?at_block=<n>`: the served API can replay a past window, mirroring
   `scan --at-block`; each anchored read clones the shared reconciler, so live requests are
   unaffected. Invalid or future anchors return `400`.
@@ -80,6 +78,13 @@ All notable changes to this project are documented here. Format follows
 
 ### Changed
 
+- A ledger record that names its settlement network (`network.chain_id`, `network.token_address`)
+  is now judged against the configured chain and token instead of silently against the configured
+  ones. Before this, a record exported from a different chain or token was looked up on the
+  audited chain and reported `pending` ("no Transfer to the receiver…"), which reads as a missing
+  payment when the payment simply went elsewhere. Such a record is `unknown` with a reason naming
+  both sides, and the fix is a configuration change, not a retry. Records without `network` (or
+  with the fields left empty) are judged exactly as before.
 - Window alignment moved from a `scan` flag into the reconciler and config: `align_window`
   defaults to `true` (`RECON_ALIGN_WINDOW`, `align_window` in `[reconcile]`), and `serve` /
   `/api/v1/reconcile` inherit it. Previously only a CLI flag could align the range, so a served
