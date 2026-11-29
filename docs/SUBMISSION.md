@@ -95,6 +95,7 @@ Evidence supplied for registration review:
 | 2026-11-28 | `17c4605` | `GET /api/v1/records/{transaction}`: one settlement judged on its own, `no-store` |
 | 2026-11-28 | `1aaf13a` | `recon inspect <transaction>`: same one-record answer from the CLI, shared `lookup` module, `RecordAnswer` shape |
 | 2026-11-29 | `4226966` | record-level `network` is honoured: a record naming another chain/token is `unknown`, not a phantom `pending` |
+| 2026-11-29 | `f36c819` | docs: cross-network guard evidence (mutated-fixture run, orphan consequence), 98-test count, README/DEPLOYMENT/ARCHITECTURE wording |
 
 ## 4. Test, build and lint results
 
