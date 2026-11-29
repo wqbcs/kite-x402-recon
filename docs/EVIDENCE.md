@@ -515,6 +515,41 @@ exiting `66` with nothing on stdout, `--at-block 995` reporting `chain_tip=995` 
 confirmations, a future anchor refused, and `--format csv` refused. The 19 HTTP tests are
 unchanged and still pass, which pins the response shape through the shared `RecordAnswer` struct.
 
+## Records that name another chain (2026-11-29)
+
+`LedgerRecord.network` was parsed and then read nowhere. A ledger exported from another chain or
+token was therefore looked up on the configured one, and a paid invoice came back `pending` with
+"no Transfer to the receiver" — a missing payment in the report when the money had simply gone
+elsewhere. The field is now honoured before any chain read: a mismatch is `unknown`, the reason
+names both sides, and the same transfer shows up as an orphan, so an audit cannot silently pair a
+record with a chain it never used.
+
+Live mock run with one record (`inv_ok`) declaring chain 2366 while the config reads chain 2368:
+
+```
+mode=mock chain_id=2368 tip=1000 window=60m search=700..1000 (300 blocks, 12s/block)
+total=7 matched=1 pending=1 mismatched=1 failed=1 unknown=3 orphans=2 duplicates=0
+UNKNOWN    inv_ok    0x2222… amount=10000 tx=- :: record reports chain 2366 but this audit reads
+chain 2368; a settlement cannot be verified on another chain — re-run with the matching
+configuration
+ORPHAN     block=990 tx=0x1111… from=0x4444… to=0x2222… amount=10000
+```
+
+The rest of the ledger is judged exactly as before (`inv_search` still matched by log search,
+`inv_reverted` still failed), which is the point: the guard only fires when a record makes a claim
+about its network.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Format | `cargo fmt --all --check` | clean |
+| Lints | `cargo clippy --all-targets -- -D warnings` | clean |
+| Tests | `cargo test --all-targets` | 98 passed (58 unit, 5 capture CLI, 8 scan CLI, 8 inspect CLI, 19 HTTP), 0 failed |
+
+`reconcile::tests::a_record_that_names_another_chain_or_token_is_unknown_not_pending` covers the
+chain mismatch, the token mismatch, and a record naming the configured network (which is still
+matched); `summary.mismatched` and `summary.pending` stay at zero for the refused records, so a
+configuration mistake cannot be counted as a money difference either.
+
 ## Boundaries stated up front
 
 - Fixtures are synthetic; no recorded mainnet/testnet settlement data ships with the repo.

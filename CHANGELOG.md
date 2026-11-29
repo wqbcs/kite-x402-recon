@@ -83,8 +83,9 @@ All notable changes to this project are documented here. Format follows
   ones. Before this, a record exported from a different chain or token was looked up on the
   audited chain and reported `pending` ("no Transfer to the receiver…"), which reads as a missing
   payment when the payment simply went elsewhere. Such a record is `unknown` with a reason naming
-  both sides, and the fix is a configuration change, not a retry. Records without `network` (or
-  with the fields left empty) are judged exactly as before.
+  both sides, and the fix is a configuration change, not a retry; the transfer it failed to claim
+  stays visible as an orphan. Records without `network` (or with the fields left empty) are judged
+  exactly as before.
 - Window alignment moved from a `scan` flag into the reconciler and config: `align_window`
   defaults to `true` (`RECON_ALIGN_WINDOW`, `align_window` in `[reconcile]`), and `serve` /
   `/api/v1/reconcile` inherit it. Previously only a CLI flag could align the range, so a served

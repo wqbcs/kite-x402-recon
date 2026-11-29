@@ -206,6 +206,10 @@ One JSON object per line (or per array element over HTTP):
 - `amount_atomic` is a plain decimal string in the token's smallest unit. No signs, dots or separators.
 - `observed_at` is RFC 3339.
 - `tx_hash` and `payer` are optional; without `tx_hash` the log search path is used.
+- `network` (`{"chain_id":…,"token_address":"0x…","token_decimals":…}`) is optional. When present
+  it must name the chain and token the run is configured for; a record exported from another
+  network is reported `unknown` with a reason naming both sides instead of being searched on the
+  wrong chain, because the fix is a configuration change, not a retry.
 - The HTTP response may be a bare array or `{"records":[…]}`; both are accepted.
 
 ### `kite-x402-hono` receipts

@@ -84,6 +84,9 @@ docs/
 5. For each record (capped by `max_records`):
    - parse amount → reject non-digits/overflow → `unknown`;
    - `pay_to` must equal `reconcile.receiver` (case-insensitive) → else `unknown`;
+   - a record that names its chain/token in `network` must name the configured ones → else
+     `unknown`, because judging it on another chain would report "no transfer" for a mismatch that
+     is in the configuration, not in the money;
    - `observed_at` must parse; in live mode it must be inside `window_minutes`;
    - with `tx_hash`: validate shape → fetch receipt → `failed` if reverted, else inspect logs;
    - without `tx_hash`: search `Transfer` logs in `search_lookback_blocks`.

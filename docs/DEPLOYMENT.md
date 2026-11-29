@@ -158,6 +158,7 @@ Nothing else is contacted. There is no telemetry.
 | exit 69 on `probe` | RPC unreachable/rate-limited | check provider status; the message carries the HTTP status |
 | all records `pending`, no receipts | gateway submitted nothing, or you query the wrong network | compare `chain_id` and `token_address` with the gateway |
 | all records `unknown`, reason "does not match receiver" | `reconcile.receiver` typo | fix the address; comparisons are case-insensitive |
+| one record `unknown`, reason "record reports chain…"/"token…" | the ledger entry names a different chain or token than `chain.chain_id`/`chain.token_address` | re-run against the network the ledger recorded, or re-export the ledger; no retry helps |
 | `eth_getLogs` range errors | provider cap below `search_lookback_blocks` | lower the window or use a provider with a larger range |
 | HTTP 502 on `/api/v1/reconcile` | ledger or RPC failed | read the `error` field; it names the failing step |
 
