@@ -96,16 +96,18 @@ Evidence supplied for registration review:
 | 2026-11-28 | `1aaf13a` | `recon inspect <transaction>`: same one-record answer from the CLI, shared `lookup` module, `RecordAnswer` shape |
 | 2026-11-29 | `4226966` | record-level `network` is honoured: a record naming another chain/token is `unknown`, not a phantom `pending` |
 | 2026-11-29 | `f36c819` | docs: cross-network guard evidence (mutated-fixture run, orphan consequence), 98-test count, README/DEPLOYMENT/ARCHITECTURE wording |
+| 2026-11-30 | `21c8569` | `recon inspect` takes a queue of hashes: one ledger read, one tip, one reconciler; queue shapes, worst-answer exit, four black-box cases |
+| 2026-11-30 | `daabbcd` | docs: queue contract in CLI/README, fixture run evidence, CHANGELOG entry, 102-test count |
 
 ## 4. Test, build and lint results
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Tests | `cargo test --all-targets` | 98 passed (58 unit, 5 capture CLI, 8 scan CLI, 8 inspect CLI, 19 HTTP), 0 failed |
+| Tests | `cargo test --all-targets` | 102 passed (58 unit, 5 capture CLI, 8 scan CLI, 12 inspect CLI, 19 HTTP), 0 failed |
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
 | Format | `cargo fmt --all --check` | clean |
 | Docs | `cargo doc --no-deps` | no warnings |
-| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `4226966`: <https://github.com/wqbcs/kite-x402-recon/actions/runs/46253428320> |
+| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `daabbcd`: <https://github.com/wqbcs/kite-x402-recon/actions/runs/46345349568> |
 
 ## 5. Runnable demonstration
 
