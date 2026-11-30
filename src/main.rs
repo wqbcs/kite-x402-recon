@@ -81,10 +81,16 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Judge one settlement by its transaction hash, without a window pass.
+    /// Judge one or more settlements by transaction hash, without a window pass.
+    ///
+    /// Several hashes share one ledger read, one tip resolution and one
+    /// reconciler, which is the shape a support queue has: a list of hashes to
+    /// answer, not one window to rescan per ticket.
     Inspect {
-        /// 0x-prefixed 32-byte transaction hash, either case.
-        transaction: String,
+        /// 0x-prefixed 32-byte transaction hashes, either case. Pass one or more
+        /// positionally; a repeated hash is judged once.
+        #[arg(required = true)]
+        transaction: Vec<String>,
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
         /// Judge as of this block instead of the current tip.
@@ -526,23 +532,37 @@ async fn capture_ledger(
 /// ticket — "what happened to this transaction?" — instead of a window pass that
 /// also scans for orphans and re-evaluates every other record.
 ///
+/// Several hashes are answered in one pass: the ledger is read once, the tip is
+/// resolved once and one reconciler judges all of them, so a support queue does
+/// not pay per-ticket setup. One hash keeps the single-answer output byte for
+/// byte; more than one is labelled per record so blocks cannot be confused.
+///
 /// Exit codes differ from `scan` on purpose: one record has no gate to select,
 /// so the verdict itself decides. A verdict that is still undecided (`pending`
 /// or `unknown`) exits `2` and never `1`, because "not yet" must not read as
-/// "the money is wrong".
+/// "the money is wrong". With several hashes the worst answer wins: a money
+/// difference outranks an undecided one, and a hash the ledger never heard of
+/// outranks both, since it cannot be judged at all.
 async fn inspect(
     config: &Config,
     chain: std::sync::Arc<dyn ChainClient + Send + Sync>,
-    transaction: &str,
+    transactions: &[String],
     format: OutputFormat,
     at_block: Option<u64>,
 ) -> ExitCode {
-    let Some(tx) = lookup::normalize_transaction(transaction) else {
-        tracing::error!(
-            "inspect needs a 0x-prefixed 32-byte transaction hash, got {transaction:?}"
-        );
-        return ExitCode::from(78);
-    };
+    let mut hashes: Vec<String> = Vec::with_capacity(transactions.len());
+    for transaction in transactions {
+        let Some(tx) = lookup::normalize_transaction(transaction) else {
+            tracing::error!(
+                "inspect needs a 0x-prefixed 32-byte transaction hash, got {transaction:?}"
+            );
+            return ExitCode::from(78);
+        };
+        // A ticket queue repeats a hash; judging it twice only doubles the RPC.
+        if !hashes.contains(&tx) {
+            hashes.push(tx);
+        }
+    }
     let ledger = match ledger_from_config(config) {
         Ok(ledger) => ledger,
         Err(e) => {
@@ -556,10 +576,6 @@ async fn inspect(
             tracing::error!("cannot read ledger: {e}");
             return ExitCode::from(69);
         }
-    };
-    let Some(record) = lookup::find_record(&records, &tx).cloned() else {
-        tracing::error!("no ledger record carries transaction {tx}");
-        return ExitCode::from(66);
     };
 
     let mut reconciler = reconciler_from_config(config, chain.clone());
@@ -587,32 +603,67 @@ async fn inspect(
     }
 
     let now = now_unix();
-    let (tip, finding) = match reconciler.record(&record, now).await {
-        Ok(answer) => answer,
-        Err(e) => {
-            tracing::error!("reconciliation failed: {e}");
-            return ExitCode::from(69);
-        }
-    };
-    let answer = model::RecordAnswer {
-        mode: mode_label(config),
-        chain_id: config.chain.chain_id,
-        receiver: reconciler.receiver().to_owned(),
-        ledger: ledger.describe(),
-        generated_at: format_unix(now),
-        chain_tip: tip,
-        record: finding,
-    };
-    let rendered = match format {
-        OutputFormat::Text => report::answer_to_text(&answer),
-        OutputFormat::Markdown => report::answer_to_markdown(&answer),
-        OutputFormat::Json => match report::answer_to_json(&answer) {
-            Ok(text) => text,
+    // Each judged answer keeps the hash it was asked for: the record's own
+    // `tx_hash` is optional in the ledger format, the question never is.
+    let mut judged: Vec<(String, model::RecordAnswer)> = Vec::with_capacity(hashes.len());
+    let mut missing: Vec<&str> = Vec::new();
+    let mut worst: (u8, u8) = (0, 0);
+    for tx in &hashes {
+        let Some(record) = lookup::find_record(&records, tx).cloned() else {
+            tracing::error!("no ledger record carries transaction {tx}");
+            missing.push(tx);
+            worst = worst.max((inspect_severity(66), 66));
+            continue;
+        };
+        let (tip, finding) = match reconciler.record(&record, now).await {
+            Ok(answer) => answer,
             Err(e) => {
-                tracing::error!("cannot serialise answer: {e}");
-                return ExitCode::from(70);
+                tracing::error!("reconciliation failed: {e}");
+                return ExitCode::from(69);
             }
-        },
+        };
+        let code = inspect_code(finding.outcome);
+        worst = worst.max((inspect_severity(code), code));
+        judged.push((
+            tx.clone(),
+            model::RecordAnswer {
+                mode: mode_label(config),
+                chain_id: config.chain.chain_id,
+                receiver: reconciler.receiver().to_owned(),
+                ledger: ledger.describe(),
+                generated_at: format_unix(now),
+                chain_tip: tip,
+                record: finding,
+            },
+        ));
+    }
+
+    if judged.is_empty() {
+        return ExitCode::from(66);
+    }
+
+    let rendered = match format {
+        // The shape follows the number of hashes asked, not the number judged:
+        // a queue that lost one hash still answers with a queue, so a script
+        // that asked for several never has to switch parsers mid-run.
+        OutputFormat::Text => inspect_text(&judged, hashes.len() == 1),
+        OutputFormat::Markdown => inspect_markdown(&judged, hashes.len() == 1),
+        OutputFormat::Json => {
+            let answers: Vec<&model::RecordAnswer> =
+                judged.iter().map(|(_, answer)| answer).collect();
+            let json = if hashes.len() == 1 {
+                report::answer_to_json(answers[0])
+            } else {
+                report::answers_to_json(&answers)
+            };
+            match json {
+                Ok(text) => text,
+                Err(e) => {
+                    tracing::error!("cannot serialise answer: {e}");
+                    return ExitCode::from(70);
+                }
+            }
+        }
         OutputFormat::Csv => {
             tracing::error!("--format csv describes a window; use text, json or markdown");
             return ExitCode::from(78);
@@ -622,15 +673,61 @@ async fn inspect(
         tracing::error!("cannot write to stdout: {e}");
         return ExitCode::from(74);
     }
-    let code = inspect_code(answer.record.outcome);
+    let code = worst.1;
     tracing::info!(
-        id = %answer.record.id,
-        outcome = ?answer.record.outcome,
-        chain_tip = tip,
+        asked = hashes.len(),
+        judged = judged.len(),
+        missing = missing.len(),
+        chain_tip = judged[0].1.chain_tip,
         exit_code = code,
         "inspect finished"
     );
     ExitCode::from(code)
+}
+
+/// Renders one or more answers; a single hash keeps the unlabelled shape.
+fn inspect_text(judged: &[(String, model::RecordAnswer)], single: bool) -> String {
+    if single {
+        return report::answer_to_text(&judged[0].1);
+    }
+    judged
+        .iter()
+        .map(|(transaction, answer)| {
+            format!(
+                "transaction={transaction}\n{}",
+                report::answer_to_text(answer).trim_end()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Markdown counterpart of [`inspect_text`]: one section per transaction.
+fn inspect_markdown(judged: &[(String, model::RecordAnswer)], single: bool) -> String {
+    if single {
+        return report::answer_to_markdown(&judged[0].1);
+    }
+    judged
+        .iter()
+        .map(|(transaction, answer)| {
+            format!(
+                "### `{transaction}`\n\n{}",
+                report::answer_to_markdown(answer).trim_end()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Severity order used when several answers share one exit code: an unjudgeable
+/// hash outranks a money difference, which outranks "not decided yet".
+fn inspect_severity(code: u8) -> u8 {
+    match code {
+        66 => 3,
+        1 => 2,
+        2 => 1,
+        _ => 0,
+    }
 }
 
 /// `recon inspect` exit code: the verdict decides, because there is no gate to

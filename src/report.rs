@@ -129,6 +129,13 @@ pub fn answer_to_json(answer: &RecordAnswer) -> Result<String> {
     Ok(serde_json::to_string_pretty(answer)?)
 }
 
+/// Several answers as pretty JSON, one array element per judged transaction,
+/// in the order the hashes were asked for. Each element is the same document
+/// `answer_to_json` would produce, so a client can reuse its field mapping.
+pub fn answers_to_json(answers: &[&RecordAnswer]) -> Result<String> {
+    Ok(serde_json::to_string_pretty(answers)?)
+}
+
 /// One-record answer as a header line plus one verdict line.
 ///
 /// The header repeats the context a verdict is meaningless without: the tip it

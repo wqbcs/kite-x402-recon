@@ -196,3 +196,104 @@ fn inspect_refuses_csv_because_a_single_record_is_not_a_window() {
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     assert!(stderr.contains("csv"), "{stderr}");
 }
+
+#[test]
+fn inspect_judges_a_queue_of_hashes_in_one_pass_and_keeps_their_order() {
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "inspect",
+        OK_HASH,
+        REVERTED_HASH,
+        PENDING_HASH,
+        // A ticket queue repeats a hash; it must not be judged (or printed) twice.
+        OK_HASH,
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a money difference outranks an undecided verdict"
+    );
+    let answers = json_of(&output);
+    let answers = match answers.as_array() {
+        Some(answers) => answers,
+        None => panic!("a queue answers with an array, got {answers}"),
+    };
+    assert_eq!(answers.len(), 3, "the duplicate hash is judged once");
+    assert_eq!(answers[0]["record"]["id"], "inv_ok");
+    assert_eq!(answers[0]["record"]["outcome"], "matched");
+    assert_eq!(answers[1]["record"]["outcome"], "failed");
+    assert_eq!(answers[2]["record"]["outcome"], "pending");
+}
+
+#[test]
+fn inspect_labels_each_answer_when_several_hashes_are_asked() {
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "inspect",
+        OK_HASH,
+        REVERTED_HASH,
+        "--format",
+        "text",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(text.contains(&format!("transaction={OK_HASH}")), "{text}");
+    assert!(
+        text.contains(&format!("transaction={REVERTED_HASH}")),
+        "{text}"
+    );
+    assert!(text.contains("MATCHED"), "{text}");
+    assert!(text.contains("FAILED"), "{text}");
+}
+
+#[test]
+fn inspect_reports_a_missing_hash_without_dropping_the_judged_ones() {
+    let unknown = format!("0x{}", "99".repeat(32));
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "inspect",
+        OK_HASH,
+        &unknown,
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(66),
+        "a hash the ledger never heard of cannot be judged"
+    );
+    let answers = json_of(&output);
+    let answers = match answers.as_array() {
+        Some(answers) => answers,
+        None => panic!("the judged hash is still printed, got {answers}"),
+    };
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0]["record"]["id"], "inv_ok");
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    assert!(stderr.contains(&unknown), "{stderr}");
+}
+
+#[test]
+fn inspect_rejects_the_whole_queue_when_one_hash_is_malformed() {
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "inspect",
+        OK_HASH,
+        "0x123",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(output.status.code(), Some(78));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).trim().is_empty(),
+        "a usage error must not half-answer a queue"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    assert!(stderr.contains("32-byte"), "{stderr}");
+}
