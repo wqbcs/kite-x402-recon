@@ -279,3 +279,51 @@ fn strict_mode_distinguishes_pending_from_clean() {
     assert_eq!(output.status.code(), Some(2), "strict pending must exit 2");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn fail_on_duplicates_is_its_own_gate() {
+    // `fixtures/ledger_duplicate.jsonl` lets two invoices claim one transfer.
+    // That is a money-level finding, but it is not part of the default gate,
+    // so a plain scan stays green and only an explicit flag turns it red.
+    let scan = |extra: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_recon"))
+            .args(["--config", "recon.example.toml", "scan", "--format", "json"])
+            .args(extra)
+            .env("RECON_LEDGER_PATH", "fixtures/ledger_duplicate.jsonl")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output();
+        match output {
+            Ok(output) => output,
+            Err(e) => panic!("cannot run recon: {e}"),
+        }
+    };
+
+    let default = scan(&[]);
+    assert_eq!(
+        default.status.code(),
+        Some(0),
+        "default gate ignores duplicates"
+    );
+    let report = json_of(&default);
+    assert_eq!(report["summary"]["duplicates"], 1);
+    // The double claim still surfaces as an unresolved record, with a reason
+    // naming the invoice that got there first.
+    let second = report["records"]
+        .as_array()
+        .and_then(|records| records.iter().find(|item| item["id"] == "inv_second"))
+        .unwrap_or_else(|| panic!("inv_second missing from {report}"));
+    assert_eq!(second["outcome"], "unknown");
+    let reason = second["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("already claimed by record inv_first"),
+        "{reason}"
+    );
+
+    assert_eq!(scan(&["--fail-on", "duplicates"]).status.code(), Some(1));
+    assert_eq!(
+        scan(&["--fail-on", "pending,duplicates"]).status.code(),
+        Some(1)
+    );
+    assert_eq!(scan(&["--fail-on", "any"]).status.code(), Some(1));
+    assert_eq!(scan(&["--fail-on", "none"]).status.code(), Some(0));
+}

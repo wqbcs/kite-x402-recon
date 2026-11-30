@@ -299,7 +299,8 @@ pub fn exit_code(report: &Report, gate: Gate) -> i32 {
     let summary = &report.summary;
     let findings = (gate.differences && summary.differences() > 0)
         || (gate.orphans && summary.orphans > 0)
-        || (gate.unknown && summary.unknown > 0);
+        || (gate.unknown && summary.unknown > 0)
+        || (gate.duplicates && summary.duplicates > 0);
     if findings {
         1
     } else if gate.pending && summary.pending > 0 {
@@ -321,6 +322,8 @@ pub enum FindingClass {
     Orphans,
     /// Records whose transaction the chain could not resolve.
     Unknown,
+    /// The same transaction claimed by more than one ledger record.
+    Duplicates,
     /// Records nothing is final about yet.
     Pending,
     /// Every class above.
@@ -338,6 +341,7 @@ pub struct Gate {
     differences: bool,
     orphans: bool,
     unknown: bool,
+    duplicates: bool,
     pending: bool,
 }
 
@@ -347,6 +351,7 @@ impl Default for Gate {
             differences: true,
             orphans: false,
             unknown: false,
+            duplicates: false,
             pending: false,
         }
     }
@@ -360,6 +365,7 @@ impl Gate {
             differences: false,
             orphans: false,
             unknown: false,
+            duplicates: false,
             pending: false,
         };
         for class in classes {
@@ -367,11 +373,13 @@ impl Gate {
                 FindingClass::Differences => gate.differences = true,
                 FindingClass::Orphans => gate.orphans = true,
                 FindingClass::Unknown => gate.unknown = true,
+                FindingClass::Duplicates => gate.duplicates = true,
                 FindingClass::Pending => gate.pending = true,
                 FindingClass::Any => {
                     gate.differences = true;
                     gate.orphans = true;
                     gate.unknown = true;
+                    gate.duplicates = true;
                     gate.pending = true;
                 }
                 FindingClass::None => {}
@@ -551,13 +559,14 @@ mod tests {
     }
 
     #[test]
-    fn any_covers_the_four_named_classes() {
+    fn any_covers_every_named_class() {
         assert_eq!(
             Gate::from_classes(&[FindingClass::Any]),
             Gate::from_classes(&[
                 FindingClass::Differences,
                 FindingClass::Orphans,
                 FindingClass::Unknown,
+                FindingClass::Duplicates,
                 FindingClass::Pending,
             ])
         );
@@ -565,6 +574,26 @@ mod tests {
         assert_eq!(
             Gate::from_classes(&[FindingClass::Any, FindingClass::Orphans]),
             Gate::from_classes(&[FindingClass::Any])
+        );
+    }
+
+    #[test]
+    fn duplicates_only_fail_when_the_caller_asks_for_them() {
+        let mut report = sample();
+        report.summary.mismatched = 0;
+        report.summary.orphans = 0;
+        report.summary.unknown = 0;
+        report.summary.duplicates = 1;
+        // Same severity as the other money findings, but out of the default
+        // gate so today's exit codes do not change under existing callers.
+        assert_eq!(exit_code(&report, Gate::default()), 0);
+        assert_eq!(
+            exit_code(&report, Gate::from_classes(&[FindingClass::Duplicates])),
+            1
+        );
+        assert_eq!(
+            exit_code(&report, Gate::from_classes(&[FindingClass::Any])),
+            1
         );
     }
 

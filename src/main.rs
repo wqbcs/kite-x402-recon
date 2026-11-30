@@ -124,6 +124,8 @@ enum FailOn {
     Orphans,
     /// Records whose transaction the chain could not resolve.
     Unknown,
+    /// The same transaction claimed by more than one ledger record.
+    Duplicates,
     /// Nothing final yet; exits `2`, like `--strict`.
     Pending,
     /// Every class above.
@@ -138,6 +140,7 @@ impl From<FailOn> for report::FindingClass {
             FailOn::Differences => report::FindingClass::Differences,
             FailOn::Orphans => report::FindingClass::Orphans,
             FailOn::Unknown => report::FindingClass::Unknown,
+            FailOn::Duplicates => report::FindingClass::Duplicates,
             FailOn::Pending => report::FindingClass::Pending,
             FailOn::Any => report::FindingClass::Any,
             FailOn::None => report::FindingClass::None,
