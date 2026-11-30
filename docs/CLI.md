@@ -41,7 +41,7 @@ Reconciles one ledger batch.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--format text\|json\|markdown\|csv` | `text` | Output rendering. `csv` is RFC 4180, one row per record plus one per orphan (`kind` distinguishes them), for spreadsheets. |
-| `--fail-on <classes>` | `differences` | Which finding classes make the run exit non-zero: `differences` (`mismatched`/`failed`), `orphans`, `unknown`, `pending`, `any`, `none`. Comma-separate to gate on several (`--fail-on differences,orphans`); classes union, and `none` reports everything while staying green. |
+| `--fail-on <classes>` | `differences` | Which finding classes make the run exit non-zero: `differences` (`mismatched`/`failed`), `orphans`, `unknown`, `duplicates` (one transfer claimed by two records), `pending`, `any`, `none`. Comma-separate to gate on several (`--fail-on differences,orphans`); classes union, and `none` reports everything while staying green. A duplicate claim also surfaces as an `unknown` record whose reason names the earlier invoice, so `--fail-on duplicates` can fail on double claims while allowing unrelated unresolved records. |
 | `--strict` | off | Exit `2` when anything is `pending`. Equivalent to adding `pending` to `--fail-on`. |
 | `--out <path>` | – | Also write the rendered report to this file. |
 | `--at-block <n>` | current tip | Audit as of this block: the aligned range, orphan scan and confirmation counts all move with it, so a past window can be replayed later with the same verdicts. Refused (`78`) when ahead of the tip. |

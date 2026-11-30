@@ -7,6 +7,11 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `scan --fail-on duplicates`: a new finding class for double claims. `summary.duplicates` already
+  counted "one transfer claimed by two invoices", but no gate could act on it, so `--fail-on any`
+  was not really every class and a CI job that tolerated `unknown` records had no way to still fail
+  on a double claim. `duplicates` is a money-level class (exit `1`) and is now part of `any`; it
+  stays out of the default gate, so existing exit codes do not change.
 - `recon inspect` takes a queue of hashes instead of one: `inspect 0x… 0x… 0x…` reads the ledger
   once, resolves the tip once and judges every hash with one reconciler, which is the shape a
   support queue has. A repeated hash is judged once. One hash keeps the previous single-answer

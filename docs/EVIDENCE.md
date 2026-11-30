@@ -590,13 +590,29 @@ $ echo $?
 | --- | --- | --- |
 | Format | `cargo fmt --all --check` | clean |
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --all-targets` | 102 passed (58 unit, 5 capture CLI, 8 scan CLI, 12 inspect CLI, 19 HTTP), 0 failed |
+| Tests | `cargo test --all-targets` | 104 passed (59 unit, 5 capture CLI, 9 scan CLI, 12 inspect CLI, 19 HTTP), 0 failed |
 
 `tests/cli_inspect.rs` adds four black-box cases for the queue: order preserved with the duplicate
 judged once (worst verdict `1`), `transaction=<hash>` labels in text mode, a missing hash that still
 prints the judged one and exits `66`, and a malformed hash that rejects the whole queue (`78`,
 stdout empty). One asked hash keeps the previous single-answer output, which the older cases still
 assert byte-shape for shape.
+
+`--fail-on duplicates` on the double-claim fixture, as run from the repo root:
+
+```
+$ RECON_LEDGER_PATH=fixtures/ledger_duplicate.jsonl recon --config recon.example.toml scan --format json
+    "unknown": 1,
+    "duplicates": 1
+      "outcome": "unknown",
+      "reason": "transaction hash already claimed by record inv_first; one transfer cannot pay two invoices"
+exit 0
+$ ... --fail-on duplicates       # exit 1
+$ ... --fail-on none             # exit 0, report unchanged
+```
+
+The default gate stays green on a double claim because the class is new and out of the default,
+so no existing CI job changes behaviour; `--fail-on any` now includes it.
 
 ## Boundaries stated up front
 

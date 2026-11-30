@@ -271,14 +271,17 @@ See [`docs/API.md`](docs/API.md) for the full contract.
 | Code | Meaning |
 | --- | --- |
 | 0 | No selected finding class (pending is allowed unless asked for). |
-| 1 | A selected finding class is present: `differences` (`mismatched`/`failed`, the default), `orphans` or `unknown`. |
+| 1 | A selected finding class is present: `differences` (`mismatched`/`failed`, the default), `orphans`, `unknown` or `duplicates`. |
 | 2 | `pending` is selected (`--strict` or `--fail-on pending`) and something is still pending; for `inspect`, one of the asked records is `pending` or `unknown`. |
 | 66 | `inspect`: the ledger does not carry one of the asked transactions. |
 | 69/70/71/73/74/78 | Chain error / internal / bind / write / stdout / config (sysexits-style). |
 
 `scan --fail-on <classes>` chooses which findings turn red, so a CI job can gate on money
 differences and orphaned transfers while treating unknown records as warnings, or run
-`--fail-on none` for a report-only nightly job.
+`--fail-on none` for a report-only nightly job. `duplicates` (one transfer claimed by two
+invoices) is its own class: the same transfer also shows up as an `unknown` record whose reason
+names the earlier invoice, so a job that allows unrelated unresolved records can still fail on a
+double claim.
 
 ## Testing
 
