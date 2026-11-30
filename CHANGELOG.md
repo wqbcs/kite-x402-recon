@@ -7,6 +7,15 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `recon inspect` takes a queue of hashes instead of one: `inspect 0x… 0x… 0x…` reads the ledger
+  once, resolves the tip once and judges every hash with one reconciler, which is the shape a
+  support queue has. A repeated hash is judged once. One hash keeps the previous single-answer
+  output exactly; two or more answer as a queue — a JSON array in the order asked (each element the
+  same document the API returns) and text/markdown blocks led by `transaction=<hash>`. A hash the
+  ledger never heard of is reported on stderr and skipped while the rest are still judged; a
+  malformed hash rejects the whole queue with `78` and no stdout, so a usage error cannot
+  half-answer a list. The exit code is the worst answer in the queue: `66` (unjudgeable) outranks
+  `1` (money differs), which outranks `2` (not decided).
 - `recon inspect <transaction>`: the CLI half of the single-record answer. A support ticket names a
   hash, so `scan` (which rescan for orphans and re-evaluates every record) is the wrong shape for
   the question. `inspect` shares the hash normalisation and ledger lookup with

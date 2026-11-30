@@ -550,6 +550,54 @@ chain mismatch, the token mismatch, and a record naming the configured network (
 matched); `summary.mismatched` and `summary.pending` stay at zero for the refused records, so a
 configuration mistake cannot be counted as a money difference either.
 
+## Inspect queue (2026-11-30)
+
+`inspect` now answers a list of hashes in one pass: one ledger read, one tip resolution, one
+reconciler. Run against the shipped fixtures (mock mode, so nothing below came from a chain):
+
+```text
+$ RUST_LOG=warn target/debug/recon --config recon.example.toml inspect \
+    0x1111…1111 0x4444…4444 --format text
+transaction=0x1111111111111111111111111111111111111111111111111111111111111111
+mode=mock chain_id=2368 tip=1000 ledger=file:fixtures/ledger.jsonl receiver=0x2222… generated_at=…
+MATCHED    inv_ok    amount=10000 tx=0x1111… block=990 confirmations=11 :: transfer of 10000 atomic units confirmed at block 990
+note: mock mode reads fixtures/chain_mock.json; nothing here came from a chain
+
+transaction=0x4444444444444444444444444444444444444444444444444444444444444444
+mode=mock chain_id=2368 tip=1000 ledger=file:fixtures/ledger.jsonl receiver=0x2222… generated_at=…
+FAILED     inv_reverted amount=20000 tx=0x4444… block=998 confirmations=- :: transaction reverted on chain
+note: mock mode reads fixtures/chain_mock.json; nothing here came from a chain
+
+$ echo $?
+1
+```
+
+One hash in the queue that the ledger never carried is reported on stderr and skipped, while the
+other is still judged; the exit code is the worst answer (`66` outranks `1`, which outranks `2`):
+
+```text
+$ RUST_LOG=warn target/debug/recon --config recon.example.toml inspect 0x1111…1111 0x9999…9999 --format json
+ERROR recon: no ledger record carries transaction 0x9999…
+[
+  { "mode": "mock", …, "record": { "id": "inv_ok", "outcome": "matched", … } }
+]
+
+$ echo $?
+66
+```
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Format | `cargo fmt --all --check` | clean |
+| Lints | `cargo clippy --all-targets -- -D warnings` | clean |
+| Tests | `cargo test --all-targets` | 102 passed (58 unit, 5 capture CLI, 8 scan CLI, 12 inspect CLI, 19 HTTP), 0 failed |
+
+`tests/cli_inspect.rs` adds four black-box cases for the queue: order preserved with the duplicate
+judged once (worst verdict `1`), `transaction=<hash>` labels in text mode, a missing hash that still
+prints the judged one and exits `66`, and a malformed hash that rejects the whole queue (`78`,
+stdout empty). One asked hash keeps the previous single-answer output, which the older cases still
+assert byte-shape for shape.
+
 ## Boundaries stated up front
 
 - Fixtures are synthetic; no recorded mainnet/testnet settlement data ships with the repo.
