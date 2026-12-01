@@ -109,7 +109,7 @@ Evidence supplied for registration review:
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
 | Format | `cargo fmt --all --check` | clean |
 | Docs | `cargo doc --no-deps` | no warnings |
-| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `c93ec9b`: <https://github.com/wqbcs/kite-x402-recon/actions/runs/46385173760> |
+| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `3fce3b8`: <https://github.com/wqbcs/kite-x402-recon/actions/runs/46563312870> |
 
 ## 5. Runnable demonstration
 
@@ -176,4 +176,5 @@ those transfers settled weeks before the 24-hour window opened.
 - The idea of post-settlement verification is not original to this project — the comparison table
   in the README names the projects that do it (notably `x402trace` and `hiero-x402`) and states
   what this tool adds on Kite.
+
 
