@@ -157,9 +157,11 @@ recon --config recon.toml inspect 0x1111…1111 --format json | jq .record.outco
 - A hash the ledger never heard of is reported on stderr and skipped; the hashes around it are still
   judged and printed. A malformed hash rejects the whole queue (`78`, nothing on stdout), because a
   usage error must not half-answer a list.
-- Duplicate claims are a cross-record rule, so this command never reports `unknown` because
-  another record also claims the hash. `scan` remains authoritative for that verdict; `inspect`
-  repeats the record's own reason verbatim.
+- A hash that **two or more** ledger records claim answers `unknown`, with a reason naming every
+  claimant and the numbers: a ticket that asks "which invoice did this transfer pay" has no
+  answer when the ledger points the same transfer at two invoices, and picking the first record
+  would state one. This is the single-record form of the `duplicates` class `scan` counts; a hash
+  that only one record claims is judged normally and repeats that record's own reason verbatim.
 - Exit codes differ from `scan`: there is no finding-class gate for these records, so the verdicts
   decide — `0` matched, `1` mismatched/failed, `2` pending/unknown ("not decided yet" must not
   read as "wrong"), `66` no ledger record carries the hash. With several hashes the worst answer

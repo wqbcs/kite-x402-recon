@@ -248,6 +248,19 @@ UNKNOWN inv_second … :: transaction hash already claimed by record inv_first;
                              one transfer cannot pay two invoices
 ```
 
+The per-transaction surfaces draw the same line instead of picking a winner: asking about that
+hash with `recon inspect <tx>` or `GET /api/v1/records/<tx>` answers `unknown`, with a reason
+naming both invoices —
+
+```
+transaction hash is claimed by 2 ledger records (inv_first, inv_second);
+one transfer cannot pay two invoices
+```
+
+— because a ticket that asks "which invoice did this transfer pay" has no answer when the ledger
+points one transfer at two invoices. `scan` still reports the first claim as matched and counts
+`duplicates=1`: the transfer did happen, and the double claim is the finding.
+
 ## HTTP API
 
 `recon serve` (default `127.0.0.1:8081`):
@@ -257,7 +270,7 @@ UNKNOWN inv_second … :: transaction hash already claimed by record inv_first;
 | `GET /healthz` | `{"status":"ok","mode":…,"chain_id":…,"auth":"bearer"\|"disabled"}` — liveness, never touches the chain |
 | `GET /readyz` | Readiness: reads a chain tip **and** parses the ledger; `{"status":"ready","tip":…,"records":…}`, or `503` naming the failing side |
 | `GET /api/v1/reconcile` | Full report JSON, same shape as `scan --format json`; `Cache-Control: max-age=<refresh_seconds>` plus `X-Recon-Cache: hit\|miss\|bypass`, because one report is retained for that window |
-| `GET /api/v1/records/{transaction}` | One settlement judged on its own: the ledger record plus its outcome, reason, block and confirmations, at the tip it used. `400` for a malformed hash, `404` when the ledger never mentions it, `no-store` because confirmations age |
+| `GET /api/v1/records/{transaction}` | One settlement judged on its own: the ledger record plus its outcome, reason, block and confirmations, at the tip it used. `unknown` when two records claim the hash (the reason names both). `400` for a malformed hash, `404` when the ledger never mentions it, `no-store` because confirmations age |
 
 Auth: when `RECON_API_TOKEN` (the variable named by `server.api_token_env`) is set, `/api/v1/*`
 requires `Authorization: Bearer <token>`; `/healthz` and `/readyz` stay open. Unset token is allowed

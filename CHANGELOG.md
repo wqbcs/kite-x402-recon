@@ -92,6 +92,13 @@ All notable changes to this project are documented here. Format follows
 
 ### Changed
 
+- `recon inspect` and `GET /api/v1/records/{transaction}` now answer `unknown` when two or more
+  ledger records claim the asked transaction, with a reason naming every claimant, instead of
+  returning the first claim as `matched`. The question these surfaces answer is which invoice the
+  transfer paid; when the ledger points one transfer at two invoices there is no answer to give,
+  and picking the first record states one. This closes the single-record half of the `duplicates`
+  class: `scan` still reports the transfer as matched and counts `duplicates`, because the transfer
+  did happen and the double claim is the finding.
 - A ledger record that names its settlement network (`network.chain_id`, `network.token_address`)
   is now judged against the configured chain and token instead of silently against the configured
   ones. Before this, a record exported from a different chain or token was looked up on the

@@ -590,7 +590,7 @@ $ echo $?
 | --- | --- | --- |
 | Format | `cargo fmt --all --check` | clean |
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --all-targets` | 104 passed (59 unit, 5 capture CLI, 9 scan CLI, 12 inspect CLI, 19 HTTP), 0 failed |
+| Tests | `cargo test --all-targets` | 108 passed (61 unit, 5 capture CLI, 9 scan CLI, 13 inspect CLI, 20 HTTP), 0 failed |
 
 `tests/cli_inspect.rs` adds four black-box cases for the queue: order preserved with the duplicate
 judged once (worst verdict `1`), `transaction=<hash>` labels in text mode, a missing hash that still
@@ -614,9 +614,24 @@ $ ... --fail-on none             # exit 0, report unchanged
 The default gate stays green on a double claim because the class is new and out of the default,
 so no existing CI job changes behaviour; `--fail-on any` now includes it.
 
+The single-transaction surfaces answer the double claim instead of picking a winner:
+
+```
+$ RECON_LEDGER_PATH=fixtures/ledger_duplicate.jsonl recon --config recon.example.toml \
+    inspect 0x1111…1111 --format text
+UNKNOWN    inv_first amount=10000 tx=0x1111…1111 block=990 confirmations=11 ::
+           transaction hash is claimed by 2 ledger records (inv_first, inv_second);
+           one transfer cannot pay two invoices
+exit 2
+```
+
+`GET /api/v1/records/<hash>` with the same ledger returns `200` and the same `unknown` verdict,
+so the CLI and the API cannot disagree about which invoice a double-claimed transfer paid.
+
 ## Boundaries stated up front
 
 - Fixtures are synthetic; no recorded mainnet/testnet settlement data ships with the repo.
 - No write path, no key handling, no UI, no settlement retry.
 - Mainnet presets exist but are not exercised by CI; verify the contract and decimals yourself.
 - Log search is bounded by `search_lookback_blocks`, not by timestamps.
+
