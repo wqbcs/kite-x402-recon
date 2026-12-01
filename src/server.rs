@@ -261,11 +261,17 @@ async fn evaluate_record(
         .cloned()
         .ok_or_else(|| LookupFailure::NotFound(tx.to_owned()))?;
     let now = now_unix();
-    let (tip, finding) = state
+    let (tip, mut finding) = state
         .reconciler
         .record(&record, now)
         .await
         .map_err(|e| LookupFailure::Inputs(e.to_string()))?;
+    // Two invoices on one transfer is not a match to the first of them; the
+    // API must not pick a winner the ledger itself does not name.
+    if let Some(reason) = crate::lookup::duplicate_claim_reason(&records, tx) {
+        finding.outcome = crate::model::Outcome::Unknown;
+        finding.reason = reason;
+    }
     Ok((now, tip, finding))
 }
 

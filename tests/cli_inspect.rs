@@ -297,3 +297,39 @@ fn inspect_rejects_the_whole_queue_when_one_hash_is_malformed() {
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     assert!(stderr.contains("32-byte"), "{stderr}");
 }
+
+#[test]
+fn a_hash_two_invoices_claim_is_unknown_not_matched_to_the_first() {
+    // fixtures/ledger_duplicate.jsonl has inv_first and inv_second both
+    // pointing at OK_HASH. `scan` counts that as a duplicate; `inspect` must
+    // not answer "matched to inv_first" as if the ledger had decided.
+    let output = Command::new(env!("CARGO_BIN_EXE_recon"))
+        .args([
+            "--config",
+            "recon.example.toml",
+            "inspect",
+            OK_HASH,
+            "--format",
+            "json",
+        ])
+        .env("RECON_LEDGER_PATH", "fixtures/ledger_duplicate.jsonl")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output();
+    let output = match output {
+        Ok(output) => output,
+        Err(e) => panic!("cannot run recon: {e}"),
+    };
+    // Unknown is undecided, not a money difference: exit 2.
+    assert_eq!(output.status.code(), Some(2), "double claim must exit 2");
+    let answer = json_of(&output);
+    assert_eq!(answer["record"]["outcome"], "unknown");
+    let reason = answer["record"]["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("claimed by 2 ledger records"), "{reason}");
+    assert!(reason.contains("inv_first, inv_second"), "{reason}");
+    assert!(
+        reason.contains("one transfer cannot pay two invoices"),
+        "{reason}"
+    );
+    // The chain facts are still reported: only the verdict is withheld.
+    assert_eq!(answer["record"]["tx_hash"], OK_HASH);
+}

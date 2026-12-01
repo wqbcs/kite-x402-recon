@@ -618,13 +618,20 @@ async fn inspect(
             worst = worst.max((inspect_severity(66), 66));
             continue;
         };
-        let (tip, finding) = match reconciler.record(&record, now).await {
+        let (tip, mut finding) = match reconciler.record(&record, now).await {
             Ok(answer) => answer,
             Err(e) => {
                 tracing::error!("reconciliation failed: {e}");
                 return ExitCode::from(69);
             }
         };
+        // A hash two invoices claim is not "matched to the first one": the
+        // question this command answers is which invoice the transfer paid,
+        // and the ledger does not say. Same wording as the scan duplicate rule.
+        if let Some(reason) = lookup::duplicate_claim_reason(&records, tx) {
+            finding.outcome = model::Outcome::Unknown;
+            finding.reason = reason;
+        }
         let code = inspect_code(finding.outcome);
         worst = worst.max((inspect_severity(code), code));
         judged.push((

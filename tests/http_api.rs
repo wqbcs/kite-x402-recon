@@ -15,6 +15,10 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 fn state(token: Option<&str>) -> AppState {
+    state_with_ledger(token, "fixtures/ledger.jsonl")
+}
+
+fn state_with_ledger(token: Option<&str>, ledger_path: &str) -> AppState {
     let fixture = match FixtureChain::load(Path::new("fixtures/chain_mock.json")) {
         Ok(chain) => chain,
         Err(e) => panic!("fixture: {e}"),
@@ -24,7 +28,7 @@ fn state(token: Option<&str>) -> AppState {
         Err(e) => panic!("tip: {e}"),
     };
     assert_eq!(tip, 1000);
-    let ledger = match std::fs::read_to_string("fixtures/ledger.jsonl") {
+    let ledger = match std::fs::read_to_string(ledger_path) {
         Ok(raw) => raw,
         Err(e) => panic!("ledger: {e}"),
     };
@@ -525,6 +529,28 @@ fn a_record_lookup_rejects_a_malformed_hash() {
         let message = response.1["error"].as_str().unwrap_or_default();
         assert!(message.contains("32-byte hash"), "{hash}: {message}");
     }
+}
+
+#[test]
+fn a_record_lookup_reports_a_double_claim_instead_of_picking_a_winner() {
+    // fixtures/ledger_duplicate.jsonl lets inv_first and inv_second claim the
+    // same transfer. The endpoint must not answer "matched to inv_first": the
+    // ledger has not decided which invoice that transfer paid.
+    let app = router(state_with_ledger(
+        Some("s3cret"),
+        "fixtures/ledger_duplicate.jsonl",
+    ));
+    let hash = "0x1111111111111111111111111111111111111111111111111111111111111111";
+    let path = format!("/api/v1/records/{hash}");
+    let response = match blocking_request(app, &path, Some("s3cret")) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(response.0, StatusCode::OK);
+    assert_eq!(response.1["record"]["outcome"], "unknown");
+    let reason = response.1["record"]["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("claimed by 2 ledger records"), "{reason}");
+    assert!(reason.contains("inv_first, inv_second"), "{reason}");
 }
 
 #[test]
