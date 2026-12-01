@@ -590,7 +590,29 @@ $ echo $?
 | --- | --- | --- |
 | Format | `cargo fmt --all --check` | clean |
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --all-targets` | 108 passed (61 unit, 5 capture CLI, 9 scan CLI, 13 inspect CLI, 20 HTTP), 0 failed |
+| Tests | `cargo test --all-targets` | 110 passed (62 unit, 6 capture CLI, 9 scan CLI, 13 inspect CLI, 20 HTTP), 0 failed |
+
+`tests/cli_capture.rs` adds the provenance case: `capture` writes four records, every line is checked
+for `network.chain_id`, `network.token_address` and `network.token_decimals`; the file's chain id is
+then rewritten to `9999` and a normal scan is run, which must answer all four as `unknown` with a
+reason naming both sides and report their transfers as `orphans`. The run, from the repo root:
+
+```
+$ recon --config recon.example.toml capture --from-block 990 --to-block 1000 --out /tmp/cap.jsonl
+mode=mock chain_id=2368 blocks=990..1000 receiver=0x2222…2222 records=4 out=/tmp/cap.jsonl
+$ head -1 /tmp/cap.jsonl
+{"id":"0x1111…1111","pay_to":"0x2222…2222","payer":"0x4444…4444","amount_atomic":"10000",…,
+ "observed_at":"2026-12-01T08:31:49Z",
+ "network":{"chain_id":2368,"token_address":"0x3333…3333","token_decimals":6}}
+$ sed 's/"chain_id":2368/"chain_id":9999/' /tmp/cap.jsonl > /tmp/cap_9999.jsonl
+$ RECON_LEDGER_PATH=/tmp/cap_9999.jsonl recon --config recon.example.toml scan --format text
+total=4 matched=0 pending=0 mismatched=0 failed=0 unknown=4 orphans=4 duplicates=0
+UNKNOWN 0x1111…1111 … :: record reports chain 9999 but this audit reads chain 2368; a settlement
+cannot be verified on another chain — re-run with the matching configuration
+```
+
+Before this change those four records named no network, so the same scan judged them as ordinary
+`pending`/`mismatched` against chain 2368 — a configuration mismatch reported as missing money.
 
 `tests/cli_inspect.rs` adds four black-box cases for the queue: order preserved with the duplicate
 judged once (worst verdict `1`), `transaction=<hash>` labels in text mode, a missing hash that still

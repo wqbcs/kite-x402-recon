@@ -99,13 +99,14 @@ Evidence supplied for registration review:
 | 2026-11-30 | `21c8569` | `recon inspect` takes a queue of hashes: one ledger read, one tip, one reconciler; queue shapes, worst-answer exit, four black-box cases |
 | 2026-11-30 | `daabbcd` | docs: queue contract in CLI/README, fixture run evidence, CHANGELOG entry, 102-test count |
 | 2026-11-30 | `68ff7b8` | `scan --fail-on duplicates`: the double-claim class, part of `any` but out of the default gate, with a black-box case on `fixtures/ledger_duplicate.jsonl` |
+| 2026-12-01 | `1c895a3` | `capture` stamps chain/token provenance on every record; evidence scanned against another chain is `unknown` naming both sides, with its transfers as orphans (capture → tamper → scan case) |
 | 2026-12-01 | `1cf8c0a` | `inspect` / `GET /api/v1/records/{tx}` answer a double-claimed hash as `unknown` (reason names both invoices) instead of returning the first claim as matched; `lookup::claims` + `duplicate_claim_reason`, CLI and HTTP cases, 108-test count |
 
 ## 4. Test, build and lint results
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Tests | `cargo test --all-targets` | 108 passed (61 unit, 5 capture CLI, 9 scan CLI, 13 inspect CLI, 20 HTTP), 0 failed |
+| Tests | `cargo test --all-targets` | 110 passed (62 unit, 6 capture CLI, 9 scan CLI, 13 inspect CLI, 20 HTTP), 0 failed |
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
 | Format | `cargo fmt --all --check` | clean |
 | Docs | `cargo doc --no-deps` | no warnings |
@@ -176,5 +177,6 @@ those transfers settled weeks before the 24-hour window opened.
 - The idea of post-settlement verification is not original to this project — the comparison table
   in the README names the projects that do it (notably `x402trace` and `hiero-x402`) and states
   what this tool adds on Kite.
+
 
 
