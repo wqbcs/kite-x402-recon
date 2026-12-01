@@ -497,7 +497,13 @@ async fn capture_ledger(
             return ExitCode::from(69);
         }
     };
-    let records = capture::ledger_from_transfers(&transfers, &format_unix(now_unix()));
+    let records = capture::ledger_from_transfers(
+        &transfers,
+        &format_unix(now_unix()),
+        config.chain.chain_id,
+        &config.chain.token_address,
+        config.chain.token_decimals,
+    );
     let jsonl = match capture::to_jsonl(&records) {
         Ok(jsonl) => jsonl,
         Err(e) => {

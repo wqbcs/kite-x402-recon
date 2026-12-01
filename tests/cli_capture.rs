@@ -166,6 +166,89 @@ fn a_captured_window_can_be_replayed_by_an_anchored_scan() {
 }
 
 #[test]
+fn a_captured_ledger_names_its_chain_and_is_refused_on_another_one() {
+    let path = std::env::temp_dir().join("recon-cli-capture-network.jsonl");
+    let _ = std::fs::remove_file(&path);
+    let path_arg = path.to_string_lossy().to_string();
+
+    let capture = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--out",
+        &path_arg,
+    ]);
+    assert!(capture.status.success(), "capture exited non-zero");
+
+    // Every captured line must carry the chain and token it was read from; a
+    // record that names nothing is later judged against whatever config runs.
+    let body = match std::fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(e) => panic!("capture did not write {path_arg}: {e}"),
+    };
+    for line in body.lines().filter(|line| !line.trim().is_empty()) {
+        let record: serde_json::Value = match serde_json::from_str(line) {
+            Ok(record) => record,
+            Err(e) => panic!("captured line is not JSON ({e}): {line}"),
+        };
+        assert_eq!(record["network"]["chain_id"], 2368, "line: {line}");
+        assert_eq!(
+            record["network"]["token_decimals"], 6,
+            "capture must keep the decimals it read with: {line}"
+        );
+        assert_eq!(
+            record["network"]["token_address"], "0x3333333333333333333333333333333333333333",
+            "capture must keep the token it filtered on: {line}"
+        );
+    }
+
+    // Mock mode reads the fixture's own chain id, so a mismatched audit cannot
+    // be expressed by configuration alone. Rewrite the captured chain id to
+    // stand in for evidence read from a different chain, then scan it as-is.
+    let body = body.replace("\"chain_id\":2368", "\"chain_id\":9999");
+    if let Err(e) = std::fs::write(&path, &body) {
+        panic!("cannot rewrite captured ledger: {e}");
+    }
+
+    // Reading the same evidence against another chain must be refused, not
+    // blamed on the money: all four records become unknown and the reason
+    // names both the claimed and the configured chain.
+    let scan = run_with(
+        &["--config", "recon.example.toml", "scan", "--format", "json"],
+        &[("RECON_LEDGER_PATH", &path_arg)],
+    );
+    let stdout = String::from_utf8_lossy(&scan.stdout);
+    let report: serde_json::Value = match serde_json::from_str(stdout.trim()) {
+        Ok(report) => report,
+        Err(e) => panic!("scan stdout is not JSON ({e}):\n{stdout}"),
+    };
+    assert_eq!(report["summary"]["total"], 4);
+    assert_eq!(report["summary"]["unknown"], 4, "report: {report}");
+    assert_eq!(report["summary"]["matched"], 0);
+    assert_eq!(report["summary"]["mismatched"], 0);
+    // Refusing the records leaves their transfers unclaimed, so the same scan
+    // also reports them as orphans — the two halves of a cross-chain read.
+    assert_eq!(report["summary"]["orphans"], 4, "report: {report}");
+    let records = match report["records"].as_array() {
+        Some(records) => records,
+        None => panic!("records is not an array: {report}"),
+    };
+    let reasons: Vec<&str> = records
+        .iter()
+        .filter_map(|record| record["reason"].as_str())
+        .collect();
+    assert!(
+        reasons
+            .iter()
+            .all(|reason| reason.contains("reports chain 9999")
+                && reason.contains("reads chain 2368")),
+        "reasons were: {reasons:?}"
+    );
+
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
 fn capture_refuses_two_range_sources_at_once() {
     let path = std::env::temp_dir().join("recon-cli-capture-conflict.jsonl");
     let path_arg = path.to_string_lossy().to_string();

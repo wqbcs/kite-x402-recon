@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use crate::chain::{ChainClient, Transfer};
 use crate::error::{ReconError, Result};
-use crate::model::LedgerRecord;
+use crate::model::{LedgerRecord, NetworkInfo};
 
 /// How many blocks back to sample when measuring block time. 1000 blocks is
 /// enough to smooth out bursts on a normal chain and cheap on any of them.
@@ -56,10 +56,28 @@ pub fn blocks_for_window(window_minutes: u64, avg_block_seconds: u64) -> u64 {
 /// block. The report therefore says when the evidence was read, and the
 /// `tx_hash` is what ties the record back to its true settlement moment.
 ///
+/// The chain and token the transfers were read from are stamped onto every
+/// record. A captured ledger is evidence gathered from one specific chain; the
+/// audit's cross-network guard refuses a record that names another chain or
+/// token, and a record that names nothing would be judged against whatever
+/// configuration happened to run later. Stamping provenance here keeps the
+/// evidence self-describing instead of silently trusted.
+///
 /// Record ids are the lowercased transaction hash. A transaction can emit
 /// several `Transfer` logs (batch payouts), so later collisions get a
 /// `#2`, `#3` … suffix instead of silently overwriting the first one.
-pub fn ledger_from_transfers(transfers: &[Transfer], observed_at: &str) -> Vec<LedgerRecord> {
+pub fn ledger_from_transfers(
+    transfers: &[Transfer],
+    observed_at: &str,
+    chain_id: u64,
+    token_address: &str,
+    token_decimals: u8,
+) -> Vec<LedgerRecord> {
+    let network = NetworkInfo {
+        chain_id,
+        token_address: token_address.trim().to_ascii_lowercase(),
+        token_decimals,
+    };
     let mut used: HashSet<String> = HashSet::with_capacity(transfers.len());
     let mut records = Vec::with_capacity(transfers.len());
     for transfer in transfers {
@@ -77,7 +95,7 @@ pub fn ledger_from_transfers(transfers: &[Transfer], observed_at: &str) -> Vec<L
             amount_atomic: transfer.amount_atomic.to_string(),
             tx_hash: Some(transfer.tx_hash.clone()),
             observed_at: observed_at.to_string(),
-            network: None,
+            network: Some(network.clone()),
         });
     }
     records
@@ -103,6 +121,7 @@ mod tests {
     const PAYER: &str = "0x4444444444444444444444444444444444444444";
     const PAY_TO: &str = "0x2222222222222222222222222222222222222222";
     const HASH: &str = "0x1111111111111111111111111111111111111111111111111111111111111111";
+    const TOKEN: &str = "0x00000000000000000000000000000000000000aa";
 
     fn block_on<F: std::future::Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
@@ -151,13 +170,46 @@ mod tests {
 
     #[test]
     fn transfers_become_records() {
-        let records = ledger_from_transfers(&[transfer(HASH, 10_000)], "2026-11-22T16:00:00Z");
+        let records = ledger_from_transfers(
+            &[transfer(HASH, 10_000)],
+            "2026-11-22T16:00:00Z",
+            2368,
+            TOKEN,
+            18,
+        );
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].id, HASH);
         assert_eq!(records[0].amount_atomic, "10000");
         assert_eq!(records[0].pay_to, PAY_TO);
         assert_eq!(records[0].payer.as_deref(), Some(PAYER));
         assert_eq!(records[0].observed_at, "2026-11-22T16:00:00Z");
+        // Provenance travels with the evidence: chain, token and decimals.
+        let network = records[0]
+            .network
+            .as_ref()
+            .unwrap_or_else(|| panic!("captured record has no network"));
+        assert_eq!(network.chain_id, 2368);
+        assert_eq!(network.token_address, TOKEN);
+        assert_eq!(network.token_decimals, 18);
+    }
+
+    #[test]
+    fn captured_token_address_is_normalised() {
+        // Config values are hand-written; a checksummed or padded address must
+        // not leak into the ledger, where the audit compares it to the token it
+        // reads with `eq_ignore_ascii_case` on trimmed input.
+        let records = ledger_from_transfers(
+            &[transfer(HASH, 10_000)],
+            "2026-11-22T16:00:00Z",
+            2368,
+            "  0x00000000000000000000000000000000000000AA ",
+            18,
+        );
+        let network = records[0]
+            .network
+            .as_ref()
+            .unwrap_or_else(|| panic!("no network"));
+        assert_eq!(network.token_address, TOKEN);
     }
 
     #[test]
@@ -165,6 +217,9 @@ mod tests {
         let records = ledger_from_transfers(
             &[transfer(HASH, 10_000), transfer(HASH, 20_000)],
             "2026-11-22T16:00:00Z",
+            2368,
+            TOKEN,
+            18,
         );
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].id, HASH);
@@ -174,7 +229,13 @@ mod tests {
 
     #[test]
     fn jsonl_round_trips_through_the_file_ledger_shape() {
-        let records = ledger_from_transfers(&[transfer(HASH, 10_000)], "2026-11-22T16:00:00Z");
+        let records = ledger_from_transfers(
+            &[transfer(HASH, 10_000)],
+            "2026-11-22T16:00:00Z",
+            2368,
+            TOKEN,
+            18,
+        );
         let text = match to_jsonl(&records) {
             Ok(text) => text,
             Err(e) => panic!("render failed: {e}"),

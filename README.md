@@ -167,6 +167,11 @@ things to know:
 - `observed_at` in captured records is the **capture time**, not the settlement time: `eth_getLogs`
   has no wall clock, and asking per block would double the RPC calls. The `tx_hash` is the link to
   the real settlement moment.
+- **Captured records name the chain and token they were read from** (`network.chain_id`,
+  `network.token_address`, `network.token_decimals`). The audit refuses a record whose declared chain
+  or token differs from the configured one — unknown, with a reason naming both sides — instead of
+  reporting "no such transfer" against the wrong chain. Evidence read on one network therefore stays
+  pinned to it, even when it is scanned months later with a different config.
 - Capture narrows the block range; `scan` searches the `window_minutes` window. A transfer that
   settled inside the audit window but outside your capture range shows up as an `orphan` — that is
   not a false positive, it is money your ledger never recorded. If the estimated range is smaller

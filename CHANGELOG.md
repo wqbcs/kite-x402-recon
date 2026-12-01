@@ -7,6 +7,14 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `recon capture` stamps the chain and token it read from onto every record it writes
+  (`network.chain_id`, `network.token_address` trimmed and lowercased, `network.token_decimals`).
+  Captured evidence is read from one specific chain, but the audit's cross-network guard could only
+  refuse a record that names a network — a captured record named none, so a later scan with the
+  wrong config judged it as ordinary "no such transfer". The evidence is now self-describing:
+  scanning it against another chain or token reports `unknown` with a reason naming both sides (and
+  the transfers as orphans), instead of blaming the money for a configuration mismatch.
+  `tests/cli_capture.rs` runs capture → tamper chain id → scan and pins the refusal.
 - `scan --fail-on duplicates`: a new finding class for double claims. `summary.duplicates` already
   counted "one transfer claimed by two invoices", but no gate could act on it, so `--fail-on any`
   was not really every class and a CI job that tolerated `unknown` records had no way to still fail

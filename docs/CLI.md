@@ -218,6 +218,11 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   re-checked later without drift. `tests/cli_capture.rs` pins this recipe.
 - `observed_at` is the capture time, not the settlement time; `tx_hash` ties the record to the
   transfer. This is documented in the README and in `src/capture.rs`.
+- Each record stamps the chain and token it was read from (`network.chain_id`,
+  `network.token_address`, `network.token_decimals`, with the address trimmed and lowercased). If
+  the file is later scanned against a different chain or token, the audit reports those records as
+  `unknown` with a reason naming both sides rather than judging them against the wrong network;
+  their transfers correspondingly show up as `orphans`. `tests/cli_capture.rs` pins that refusal.
 - The written file is exactly `ledger.kind = "file"` input, so `scan` accepts it unchanged.
 - A block range greater than `reconcile.max_records` is capped by that limit, and capture exits
   `0` even when zero transfers were found (an empty receiver is a valid answer).
