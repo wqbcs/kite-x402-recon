@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `GET /metrics`: Prometheus text exposition for `serve`, so a long-running audit can be scraped
+  and alerted on instead of polled by eye. Exposes HTTP request counters labelled by matched route
+  template and status (never by transaction hash), reconcile runs/failures/duration, record gauges
+  by outcome, and cache hits/misses. The endpoint is process-local and resets on restart; it follows
+  the same bearer token as `/api/v1/*`, answers `Cache-Control: no-store`, and keeps every outcome
+  gauge present at zero so "no mismatches" and "never measured" do not look alike. Scrape and alert
+  examples are in `docs/DEPLOYMENT.md`.
 - `recon capture` stamps the chain and token it read from onto every record it writes
   (`network.chain_id`, `network.token_address` trimmed and lowercased, `network.token_decimals`).
   Captured evidence is read from one specific chain, but the audit's cross-network guard could only

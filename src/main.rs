@@ -10,7 +10,7 @@ use kite_x402_recon::config::Config;
 use kite_x402_recon::model::{format_unix, now_unix};
 use kite_x402_recon::server::{router, AppState};
 use kite_x402_recon::{
-    capture, chain_from_config, ledger_from_config, lookup, mode_label, model,
+    capture, chain_from_config, ledger_from_config, lookup, metrics, mode_label, model,
     reconciler_from_config, report,
 };
 use tracing_subscriber::EnvFilter;
@@ -768,6 +768,13 @@ async fn serve(
             return ExitCode::from(78);
         }
     };
+    let metrics = match metrics::Metrics::new() {
+        Ok(metrics) => metrics,
+        Err(e) => {
+            tracing::error!("cannot build the metrics registry: {e}");
+            return ExitCode::from(70);
+        }
+    };
     let state = AppState {
         reconciler: std::sync::Arc::new(reconciler_from_config(config, chain)),
         ledger,
@@ -776,6 +783,7 @@ async fn serve(
         refresh_seconds: config.server.refresh_seconds,
         request_timeout: std::time::Duration::from_secs(config.server.request_timeout_seconds),
         cache: Default::default(),
+        metrics: std::sync::Arc::new(metrics),
     };
     let bind = bind.unwrap_or_else(|| config.server.bind.clone());
     let listener = match tokio::net::TcpListener::bind(&bind).await {

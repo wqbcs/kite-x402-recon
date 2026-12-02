@@ -150,6 +150,43 @@ process itself is stuck.
 
 Nothing else is contacted. There is no telemetry.
 
+## Metrics and alerting
+
+`GET /metrics` is Prometheus text exposition for this process. When `RECON_API_TOKEN` is set, the
+scrape must send the token; Prometheus supports that in the scrape config itself:
+
+```yaml
+scrape_configs:
+  - job_name: kite-x402-recon
+    scrape_interval: 30s
+    authorization:
+      credentials_file: /etc/recon/api-token
+    static_configs:
+      - targets: ["recon.internal:8081"]
+```
+
+Useful alert rules (tune thresholds to your traffic):
+
+```yaml
+groups:
+  - name: recon
+    rules:
+      - alert: ReconUnknownRecords
+        expr: recon_records{outcome="unknown"} > 0
+        for: 10m
+        annotations:
+          summary: "{{ $value }} settlements cannot be judged; open a support ticket before retrying"
+      - alert: ReconFailures
+        expr: increase(recon_reconcile_failures_total[10m]) > 0
+        for: 5m
+        annotations:
+          summary: "reconciliation is failing or timing out; check RPC and ledger reachability"
+```
+
+`recon_reconcile_runs_total` only grows when a report is actually computed, so a flat counter plus a
+healthy `/readyz` simply means polls are being served from the refresh window. `pending` records are
+normal right after a settle and only matter when they persist (`pending > 0 for: 15m` on your cadence).
+
 ## Failure modes
 
 | Symptom | Cause | Action |

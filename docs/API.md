@@ -12,11 +12,11 @@ token.
 
 | Token set | Behavior |
 | --- | --- |
-| yes | `/api/v1/reconcile` requires `Authorization: Bearer <token>`; wrong or missing → `401`. |
+| yes | `/api/v1/reconcile` and `/metrics` require `Authorization: Bearer <token>`; wrong or missing → `401`. |
 | no | API is open. Intended for loopback only; the server logs a warning at startup. |
 
 Comparisons are constant-time. `/healthz` and `/readyz` never require auth (probes must work
-without secrets).
+without secrets); `/metrics` follows the API because scrape data names routes and traffic volumes.
 
 ## `GET /healthz`
 
@@ -61,6 +61,34 @@ the instance out of rotation:
 Wire `/healthz` to a liveness probe and `/readyz` to a readiness probe. A load balancer pointed at
 `/healthz` alone would keep sending report requests to a process whose RPC has been rate-limited;
 pointed at `/readyz`, it drains that instance instead.
+
+## `GET /metrics`
+
+Prometheus text exposition (`Content-Type: text/plain; version=0.0.4`), `Cache-Control: no-store`.
+It describes **this process**, not stored history: counters reset on restart.
+
+| Metric | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `recon_http_requests_total` | counter | `endpoint`, `status` | Requests answered, labelled by the matched route template (`/api/v1/records/{transaction}`, not the hash) and numeric status. Requests that match no route use `endpoint="unmatched"`. |
+| `recon_reconcile_runs_total` | counter | — | Reports computed for the refresh window. Cache hits are not runs. |
+| `recon_reconcile_failures_total` | counter | — | Attempts to compute a report that failed (`502`) or timed out (`504`). |
+| `recon_reconcile_duration_seconds` | histogram | — | Time spent computing one report (10 buckets from 10 ms to 30 s). |
+| `recon_records` | gauge | `outcome` | Records in the most recent computed report, by `matched`/`pending`/`mismatched`/`failed`/`unknown`/`orphans`. Every outcome exists at zero before the first run, so "no mismatches" and "never measured" are distinguishable. |
+| `recon_cache_hits_total` | counter | — | Reconcile requests answered from the retained report. |
+| `recon_cache_misses_total` | counter | — | Reconcile requests that had to compute a report. |
+
+Deliberate omissions: no transaction hash, payer, invoice id or client address is ever a label —
+those are unbounded cardinality and would turn a scrape into a memory leak. `at_block` replays are
+answered from the chain and are not counted as window runs; their HTTP call is still counted by
+`recon_http_requests_total`.
+
+```bash
+curl -H "Authorization: Bearer $RECON_API_TOKEN" localhost:8081/metrics
+# recon_http_requests_total{endpoint="/api/v1/reconcile",status="200"} 2
+# recon_reconcile_runs_total 1
+# recon_cache_hits_total 1
+# recon_records{outcome="matched"} 2
+```
 
 ## `GET /api/v1/reconcile`
 

@@ -8,11 +8,19 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use kite_x402_recon::chain::ChainClient;
 use kite_x402_recon::ledger::{FileLedger, MemoryLedger};
+use kite_x402_recon::metrics::Metrics;
 use kite_x402_recon::mock::FixtureChain;
 use kite_x402_recon::reconcile::Reconciler;
 use kite_x402_recon::server::{router, AppState};
 use serde_json::Value;
 use tower::ServiceExt;
+
+fn test_metrics() -> Metrics {
+    match Metrics::new() {
+        Ok(metrics) => metrics,
+        Err(e) => panic!("registry: {e}"),
+    }
+}
 
 fn state(token: Option<&str>) -> AppState {
     state_with_ledger(token, "fixtures/ledger.jsonl")
@@ -58,6 +66,7 @@ fn state_with_ledger(token: Option<&str>, ledger_path: &str) -> AppState {
         refresh_seconds: 30,
         request_timeout: std::time::Duration::from_secs(15),
         cache: Default::default(),
+        metrics: Arc::new(test_metrics()),
     }
 }
 
@@ -611,4 +620,75 @@ fn unknown_format_is_rejected_instead_of_silently_serving_json() {
     assert_eq!(response.0, StatusCode::BAD_REQUEST);
     let body = response.1["error"].as_str().unwrap_or_default();
     assert!(body.contains("format must be json or csv"), "{body}");
+}
+
+#[test]
+fn metrics_require_the_same_token_as_the_rest_of_the_api() {
+    let app = router(state(Some("s3cret")));
+    let response = match blocking_request_raw(app.clone(), "/metrics", None) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(response.0, StatusCode::UNAUTHORIZED);
+
+    let authorized = match blocking_request_raw(app, "/metrics", Some("s3cret")) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(authorized.0, StatusCode::OK);
+}
+
+#[test]
+fn metrics_expose_the_scrape_contract_and_track_a_refresh_window() {
+    let app = router(state(Some("s3cret")));
+
+    // One report is computed, the second poll inside the window is a cache hit.
+    for _ in 0..2 {
+        let response = match blocking_request(app.clone(), "/api/v1/reconcile", Some("s3cret")) {
+            Ok(response) => response,
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(response.0, StatusCode::OK);
+    }
+
+    let (status, headers, bytes) = match blocking_request_raw(app, "/metrics", Some("s3cret")) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(status, StatusCode::OK);
+    let content_type = headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    assert!(
+        content_type.starts_with("text/plain"),
+        "prometheus scrapes need the text format, got {content_type:?}"
+    );
+    assert_eq!(
+        headers.get("cache-control").and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+
+    let body = String::from_utf8_lossy(&bytes);
+    // Route templates, not concrete paths: a hash in a label would be unbounded.
+    assert!(
+        body.contains("recon_http_requests_total{endpoint=\"/api/v1/reconcile\",status=\"200\"} 2"),
+        "{body}"
+    );
+    assert!(body.contains("recon_reconcile_runs_total 1"), "{body}");
+    assert!(body.contains("recon_cache_misses_total 1"), "{body}");
+    assert!(body.contains("recon_cache_hits_total 1"), "{body}");
+    assert!(
+        body.contains("recon_reconcile_duration_seconds_count 1"),
+        "{body}"
+    );
+    // The fixture has two matched and two unknown records; both are gauges.
+    assert!(
+        body.contains("recon_records{outcome=\"matched\"} 2"),
+        "{body}"
+    );
+    assert!(
+        body.contains("recon_records{outcome=\"unknown\"} 2"),
+        "{body}"
+    );
 }

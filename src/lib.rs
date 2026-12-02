@@ -10,6 +10,7 @@ pub mod config;
 pub mod error;
 pub mod ledger;
 pub mod lookup;
+pub mod metrics;
 pub mod mock;
 pub mod model;
 pub mod reconcile;

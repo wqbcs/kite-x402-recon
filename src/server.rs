@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
+use axum::extract::{MatchedPath, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -13,6 +14,7 @@ use serde_json::json;
 
 use crate::ledger::LedgerSource;
 use crate::lookup::{find_record, normalize_transaction};
+use crate::metrics::Metrics;
 use crate::model::{format_unix, now_unix, RecordAnswer, Report};
 use crate::reconcile::Reconciler;
 
@@ -27,6 +29,8 @@ pub struct AppState {
     pub request_timeout: std::time::Duration,
     /// The report `serve` keeps until `refresh_seconds` elapses.
     pub cache: ReportCache,
+    /// Process-local Prometheus counters and gauges for `/metrics`.
+    pub metrics: Arc<Metrics>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -63,9 +67,65 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
+        .route("/metrics", get(metrics_endpoint))
         .route("/api/v1/reconcile", get(reconcile))
         .route("/api/v1/records/{transaction}", get(record_lookup))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            count_request,
+        ))
         .with_state(state)
+}
+
+/// Count one answered request under its route template, never its concrete path.
+///
+/// A transaction hash in a path is unbounded cardinality; the matched template
+/// (`/api/v1/records/{transaction}`) is a fixed name. Requests that matched no
+/// route are counted as `unmatched` instead of disappearing from the scrape.
+async fn count_request(
+    State(state): State<AppState>,
+    request: axum::http::Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    let endpoint = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|matched| matched.as_str().to_owned())
+        .unwrap_or_else(|| "unmatched".to_owned());
+    let response = next.run(request).await;
+    state
+        .metrics
+        .observe_http(&endpoint, response.status().as_u16());
+    response
+}
+
+/// Prometheus text exposition for this process.
+///
+/// Scraping is a read like any other, so it honours the same bearer token when
+/// the API is protected: an operator who locked the API down should not have a
+/// token-free side door into its activity. `Cache-Control: no-store` keeps an
+/// intermediary from serving a stale sample set.
+async fn metrics_endpoint(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(response) = authorize(&state, &headers) {
+        return response;
+    }
+    match state.metrics.render() {
+        Ok((body, content_type)) => {
+            let mut response = (StatusCode::OK, body).into_response();
+            if let Ok(value) = header::HeaderValue::from_str(&content_type) {
+                response.headers_mut().insert(header::CONTENT_TYPE, value);
+            }
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                header::HeaderValue::from_static("no-store"),
+            );
+            response
+        }
+        Err(e) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("cannot render metrics: {e}"),
+        ),
+    }
 }
 
 /// Liveness only: the process answered. It deliberately says nothing about
@@ -170,12 +230,15 @@ async fn reconcile(
         .as_ref()
         .filter(|hit| now.saturating_sub(hit.stored_at_unix) < state.refresh_seconds as i64)
     {
+        state.metrics.observe_cache_hit();
         return report_response(&state, &hit.report, format, CacheState::Hit);
     }
+    state.metrics.observe_cache_miss();
 
     // The single-flight lock makes one slow chain fatal to every poll, so the
     // reconciliation itself is bounded: a request that cannot get an answer in
     // time says so and leaves the window unpopulated for the next attempt.
+    let started = std::time::Instant::now();
     let report = match tokio::time::timeout(
         state.request_timeout,
         state.reconciler.report(&*state.ledger, now),
@@ -183,9 +246,18 @@ async fn reconcile(
     .await
     {
         Ok(Ok(report)) => report,
-        Ok(Err(e)) => return error_response(StatusCode::BAD_GATEWAY, &e.to_string()),
-        Err(_) => return timeout_response(&state),
+        Ok(Err(e)) => {
+            state.metrics.observe_failure();
+            return error_response(StatusCode::BAD_GATEWAY, &e.to_string());
+        }
+        Err(_) => {
+            state.metrics.observe_failure();
+            return timeout_response(&state);
+        }
     };
+    state
+        .metrics
+        .observe_run(started.elapsed().as_secs_f64(), &report.summary);
     *cached = Some(CachedReport {
         report: report.clone(),
         stored_at_unix: now,
