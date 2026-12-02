@@ -99,9 +99,8 @@ Evidence supplied for registration review:
 | 2026-11-30 | `21c8569` | `recon inspect` takes a queue of hashes: one ledger read, one tip, one reconciler; queue shapes, worst-answer exit, four black-box cases |
 | 2026-11-30 | `daabbcd` | docs: queue contract in CLI/README, fixture run evidence, CHANGELOG entry, 102-test count |
 | 2026-11-30 | `68ff7b8` | `scan --fail-on duplicates`: the double-claim class, part of `any` but out of the default gate, with a black-box case on `fixtures/ledger_duplicate.jsonl` |
-| 2026-12-02 | `376335f` | `GET /metrics`: Prometheus exposition for `serve` (route-template request counters, runs/failures/duration, outcome gauges, cache hits/misses), same bearer token as the API, scrape + alert examples; 115-test count |
-| 2026-12-01 | `1c895a3` | `capture` stamps chain/token provenance on every record; evidence scanned against another chain is `unknown` naming both sides, with its transfers as orphans (capture → tamper → scan case) |
 | 2026-12-01 | `1cf8c0a` | `inspect` / `GET /api/v1/records/{tx}` answer a double-claimed hash as `unknown` (reason names both invoices) instead of returning the first claim as matched; `lookup::claims` + `duplicate_claim_reason`, CLI and HTTP cases, 108-test count |
+| 2026-12-02 | `376335f` | `GET /metrics`: Prometheus exposition for `serve` (route-template request counters, runs/failures/duration, outcome gauges, cache hits/misses), same bearer token as the API, scrape + alert examples; 115-test count |
 
 ## 4. Test, build and lint results
 
@@ -111,7 +110,7 @@ Evidence supplied for registration review:
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
 | Format | `cargo fmt --all --check` | clean |
 | Docs | `cargo doc --no-deps` | no warnings |
-| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `d3f3d9a`: <https://github.com/wqbcs/kite-x402-recon/actions/runs/46607892251> |
+| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `dca3d7a`: <https://github.com/wqbcs/kite-x402-recon/actions/runs/46785420919> |
 
 ## 5. Runnable demonstration
 
