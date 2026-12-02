@@ -650,6 +650,31 @@ exit 2
 `GET /api/v1/records/<hash>` with the same ledger returns `200` and the same `unknown` verdict,
 so the CLI and the API cannot disagree about which invoice a double-claimed transfer paid.
 
+## `GET /metrics`: a real scrape against `serve`
+
+`serve` was started on loopback with the example config (mock chain) and the API token set, two
+polls were made inside one refresh window, then the scrape endpoint was read:
+
+```
+$ curl -s -H "Authorization: Bearer demo" localhost:18081/metrics
+Content-Type: text/plain; version=0.0.4; charset=utf-8
+recon_http_requests_total{endpoint="/api/v1/reconcile",status="200"} 2
+recon_reconcile_runs_total 1
+recon_cache_hits_total 1
+recon_cache_misses_total 1
+recon_records{outcome="matched"} 2
+recon_records{outcome="unknown"} 2
+```
+
+The second poll was answered from the retained report (`cache_hits=1`), so `recon_reconcile_runs_total`
+stays at `1` — a cache hit is not a run. Both request labels use the route template, never the
+concrete path, and `/metrics` itself is counted too. Without `Authorization` the endpoint answers
+`401`, matching `/api/v1/*`.
+
+Gauges for `pending`, `mismatched`, `failed` and `orphans` are also present (at `0` in this fixture
+except `orphans=1`), because a missing sample would make "no mismatches" and "never measured" look
+identical.
+
 ## Boundaries stated up front
 
 - Fixtures are synthetic; no recorded mainnet/testnet settlement data ships with the repo.
