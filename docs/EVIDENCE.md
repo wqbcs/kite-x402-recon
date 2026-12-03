@@ -675,6 +675,49 @@ Gauges for `pending`, `mismatched`, `failed` and `orphans` are also present (at 
 except `orphans=1`), because a missing sample would make "no mismatches" and "never measured" look
 identical.
 
+## `GET /api/v1/changes`: a real flip between two runs
+
+`serve` was started on loopback (`RECON_REFRESH_SECONDS=1`, `RECON_CHANGE_HISTORY=4`, mock chain,
+file ledger copied to a temp directory, token `demo`). It polled once, the ledger file was edited so
+`inv_ok` asked for 99 999 999 atomic units instead of 10 000, and it polled again — two runs, one
+outcome flip, no test scaffolding involved:
+
+```
+run1=r1 summary=2 matched / 1 mismatched
+  inv_ok -> matched
+  inv_search -> matched
+  inv_short -> mismatched
+  inv_reverted -> failed
+  inv_pending -> pending
+  inv_wrong_receiver -> unknown
+  inv_bad_amount -> unknown
+run2=r2
+changes since=r1 latest=r2 flipped=1 appeared=0 delta=0
+{
+  "mode": "mock", "chain_id": 2368, "since": "r1", "latest": "r2",
+  "generated_at": "2026-12-03T02:22:02Z", "chain_tip": 1000, "window_minutes": 60,
+  "summary": {"flipped": 1, "appeared": 0, "changes": 1,
+              "records_before": 7, "records_after": 7, "records_delta": 0},
+  "changes": [{
+    "event_id": "r1:r2:inv_ok:matched->mismatched",
+    "kind": "flipped", "record_id": "inv_ok",
+    "tx_hash": "0x1111…",
+    "before": "matched", "after": "mismatched",
+    "reason": "receipt settled 10000 atomic units, 99999999 were expected"
+  }]
+}
+unknown-baseline status=404
+{"error": "run r999 is not in the history (kept r1..r2); ask again with a run_id this process still holds"}
+```
+
+Three things the run pins beyond the JSON shape: the flip carries **both** outcomes and the newer
+run's reason, so an alert does not have to fetch the report to explain itself; the id it publishes is
+deterministic (`r1:r2:inv_ok:matched->mismatched`), so a notifier can deduplicate on it; and a
+baseline this process never issued is a `404` that names what it does hold, rather than an empty
+answer that would read as "nothing changed". A record that simply left the window produces no event —
+it only moves `records_delta`, which stayed `0` here because the same seven records were judged both
+times.
+
 ## Boundaries stated up front
 
 - Fixtures are synthetic; no recorded mainnet/testnet settlement data ships with the repo.

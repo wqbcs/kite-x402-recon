@@ -199,6 +199,7 @@ Key fields:
 | `ledger.kind` | `file` (JSONL), `hono_file` (`kite-x402-hono` receipt dump), or `http` (gateway endpoint returning an array or `{"records":[…]}`). |
 | `server.refresh_seconds` | The window one served report stays valid for; also what `Cache-Control` advertises. |
 | `server.request_timeout_seconds` | Deadline for one reconciliation behind a request (`504` after it) and for `/readyz` (`503`). Default 15, `1..=300`. |
+| `server.change_history` | How many runs `serve` keeps for `/api/v1/changes?since=` (`RECON_CHANGE_HISTORY`). Default 10, `1..=1000`; process-local, emptied by a restart. |
 
 ## Ledger record format
 
@@ -275,8 +276,9 @@ points one transfer at two invoices. `scan` still reports the first claim as mat
 | `GET /healthz` | `{"status":"ok","mode":…,"chain_id":…,"auth":"bearer"\|"disabled"}` — liveness, never touches the chain |
 | `GET /readyz` | Readiness: reads a chain tip **and** parses the ledger; `{"status":"ready","tip":…,"records":…}`, or `503` naming the failing side |
 | `GET /metrics` | Prometheus text exposition: request counters by route template and status, reconcile runs/failures/duration, record gauges by outcome, cache hits and misses. Process-local (resets on restart); requires the same bearer token as `/api/v1/*` when one is configured |
-| `GET /api/v1/reconcile` | Full report JSON, same shape as `scan --format json`; `Cache-Control: max-age=<refresh_seconds>` plus `X-Recon-Cache: hit\|miss\|bypass`, because one report is retained for that window |
+| `GET /api/v1/reconcile` | Full report JSON, same shape as `scan --format json`; `Cache-Control: max-age=<refresh_seconds>` plus `X-Recon-Cache: hit\|miss\|bypass`, because one report is retained for that window; `run_id` / `X-Recon-Run` names the run for `?since=` |
 | `GET /api/v1/records/{transaction}` | One settlement judged on its own: the ledger record plus its outcome, reason, block and confirmations, at the tip it used. `unknown` when two records claim the hash (the reason names both). `400` for a malformed hash, `404` when the ledger never mentions it, `no-store` because confirmations age |
+| `GET /api/v1/changes?since=<run_id>` | What moved since the run you last saw: `flipped` and `appeared` records with both outcomes, plus a record-count delta. `no-store`; `404` for a run this process no longer holds |
 
 Auth: when `RECON_API_TOKEN` (the variable named by `server.api_token_env`) is set, `/api/v1/*`
 requires `Authorization: Bearer <token>`; `/healthz` and `/readyz` stay open, `/metrics` does not. Unset token is allowed

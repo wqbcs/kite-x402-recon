@@ -39,6 +39,7 @@ bind = "127.0.0.1:8081"
 api_token_env = "RECON_API_TOKEN"
 refresh_seconds = 30
 request_timeout_seconds = 15          # 504/503 instead of hanging on a stuck RPC
+change_history = 10                   # runs kept in memory for /api/v1/changes
 ```
 
 Secrets:
@@ -186,6 +187,22 @@ groups:
 `recon_reconcile_runs_total` only grows when a report is actually computed, so a flat counter plus a
 healthy `/readyz` simply means polls are being served from the refresh window. `pending` records are
 normal right after a settle and only matter when they persist (`pending > 0 for: 15m` on your cadence).
+
+## Change feed
+
+Pollers that need "did anything move" rather than "where do things stand" should poll
+`/api/v1/reconcile` once per window, keep `run_id`, then ask
+`/api/v1/changes?since=<run_id>` (`docs/API.md`). Two operational facts:
+
+- **The history is process-local and bounded.** `server.change_history` (default 10, env
+  `RECON_CHANGE_HISTORY`) sets how many runs are kept. A restart, `systemd` unit replacement or a
+  container reschedule empties it; the stored `run_id` then answers `404`, and the poller must
+  re-baseline from one fresh `/api/v1/reconcile` instead of treating the error as "nothing changed".
+  That is the intended behaviour — inventing a baseline after a restart would hide the gap.
+- **Nothing here is an audit trail.** If you need durable history, the cron path
+  (`recon scan --format json` into object storage) is the durable record; the feed is for the minutes
+  between two polls. With `refresh_seconds=30` and `change_history=10`, a poller tolerates about five
+  minutes of downtime before it has to re-baseline.
 
 ## Failure modes
 

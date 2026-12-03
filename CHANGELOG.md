@@ -7,6 +7,18 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `GET /api/v1/changes?since=<run_id>`: what moved between two runs, so a poller no longer has to
+  download two reports and diff them by eye. Every windowed report now carries `run_id` in the body
+  and `X-Recon-Run` in the header (a cache hit replays the same id); handing it back as `since`
+  answers with `flipped` records (same ledger `id`, new outcome, both sides plus the new reason) and
+  `appeared` records (an `id` the baseline run did not have), relative to the newest retained run.
+  `serve` keeps the last `server.change_history` runs (default 10, `RECON_CHANGE_HISTORY`) in
+  memory: an id it no longer holds is a `404` that names the retained window instead of inventing a
+  baseline, and a restart empties it, so this is a short-horizon feed, not an audit log.
+  **A record that left the window is not an event**: absence in a sliding window cannot distinguish
+  "aged out" from "the ledger lost it", so shrinkage is reported once as `summary.records_delta`.
+  `event_id` (`since:latest:id:before->after`) is deterministic for the same pair of runs, so a
+  webhook layer can reuse it as an idempotency key. `at_block` replays are kept out of the history.
 - `GET /metrics`: Prometheus text exposition for `serve`, so a long-running audit can be scraped
   and alerted on instead of polled by eye. Exposes HTTP request counters labelled by matched route
   template and status (never by transaction hash), reconcile runs/failures/duration, record gauges

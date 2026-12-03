@@ -49,6 +49,8 @@ src/
                  (kite-x402-hono SettlementReceipt export), HttpLedger, MemoryLedger
   reconcile.rs   Reconciler: per-record judgement, duplicate-claim detection, orphan detection
   lookup.rs      one-transaction lookup shared by `recon inspect` and the HTTP record endpoint
+  changes.rs     run history + report diff behind `/api/v1/changes` (no hashing, no deps)
+  metrics.rs     Prometheus registry, counters/gauges for `/metrics`
   report.rs      text / json / markdown rendering + exit codes
   server.rs      axum router, bearer auth, AppState
 fixtures/

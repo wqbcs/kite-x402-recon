@@ -121,6 +121,12 @@ The service keeps one report for the window it advertises, so a dashboard pollin
 `refresh_seconds` sees identical bodies and the RPC sees one read per window instead of one per poll.
 Concurrent polls wait for the single in-flight reconciliation rather than each starting their own.
 
+Every windowed report names the run that produced it, in the body as `run_id` and in the response
+header `X-Recon-Run` (same value, so a shell client can capture it with `curl -D-` without parsing
+JSON). Hand that id back to [`GET /api/v1/changes`](#get-apiv1changessincerun_id) to ask what moved
+since. A cache hit replays the same run, so the id is stable for the whole window. An `at_block`
+replay carries no id: it answers a question about a past window and never becomes "the latest run".
+
 Failures:
 
 | Status | When | Body |
@@ -139,6 +145,7 @@ not finish reading them. Nothing is cached on that path, so the next poll tries 
   "chain_id": 2368,
   "receiver": "0x2222222222222222222222222222222222222222",
   "generated_at": "2026-11-22T15:31:30Z",
+  "run_id": "r7",
   "window_minutes": 60,
   "chain_tip": 1000,
   "anchored": false,
@@ -195,6 +202,79 @@ Field notes:
 - `summary.orphans` equals `orphans.length`.
 - `summary.duplicates` counts records rejected because their `tx_hash` was already claimed by an
   earlier record; those records are counted inside `summary.unknown`.
+
+## `GET /api/v1/changes?since=<run_id>`
+
+What moved between the run you last saw and the newest one this process has produced. Polling full
+reports answers "where do things stand"; it does not answer "did anything move", and two snapshots
+that both look mostly fine hide a single `pending → mismatched` flip.
+
+`since` is required. Take it from the `run_id` field (or `X-Recon-Run` header) of a
+`GET /api/v1/reconcile` response. The comparison is always against the **newest retained run**, not
+the run immediately after `since`: a client that skipped three windows learns everything it missed in
+one answer.
+
+Success: `200 OK`, `Cache-Control: no-store`, `X-Recon-Run: <latest run>`.
+
+```json
+{
+  "mode": "mock",
+  "chain_id": 2368,
+  "since": "r7",
+  "latest": "r9",
+  "generated_at": "2026-12-03T02:10:00Z",
+  "chain_tip": 1040,
+  "window_minutes": 60,
+  "summary": {
+    "flipped": 1, "appeared": 0, "changes": 1,
+    "records_before": 7, "records_after": 6, "records_delta": -1
+  },
+  "changes": [
+    {
+      "event_id": "r7:r9:inv_wrong_amount:pending->mismatched",
+      "kind": "flipped",
+      "record_id": "inv_wrong_amount",
+      "tx_hash": "0x5555…",
+      "before": "pending",
+      "after": "mismatched",
+      "reason": "transfer of 9000 atomic units is below the requested 10000"
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `flipped` (same ledger `id`, different outcome) or `appeared` (the `id` was not in the baseline run). |
+| `before` | Outcome in the baseline run; omitted for `appeared`. |
+| `reason` | The newer run's explanation, so a flip arrives with its cause attached. |
+| `event_id` | `since:latest:record_id:before->after`. Deterministic for the same pair of runs, so a webhook layer can use it as an idempotency key. |
+| `summary.records_delta` | `records_after - records_before`. Negative means the newer run saw fewer records. |
+| `changes` | Ordered by `record_id`, so the same content serialises to the same bytes. |
+
+**Why a record can vanish without an event.** The report covers a sliding time window, so a record
+absent from the newer run may have aged out of the window or been lost by the ledger — the report
+alone cannot tell which. An event that can be read two ways is worse than no event, so absence is
+reported once, as `records_delta`, and the reader checks the baseline before concluding either way.
+
+Failures:
+
+| Status | When | Body |
+| --- | --- | --- |
+| `400` | `since` is missing or blank | `{"error":"since is required: pass the run_id from …"}` |
+| `401` | The API has a bearer token and it is missing or wrong | `{"error":…}` |
+| `404` | No run has been recorded yet, or `since` is not (or no longer) retained | `{"error":"run r3 is not in the history (kept r5..r9); …"}` |
+
+**Retention is process-local.** `serve` keeps the last `server.change_history` runs (default 10) in
+memory; a restart empties the history and makes older ids `404` rather than silently relabelling a
+baseline. This endpoint is a short-horizon feed for pollers, not an audit log — see
+`docs/DEPLOYMENT.md` for what to do about that.
+
+```bash
+run=$(curl -sS -H "Authorization: Bearer $RECON_API_TOKEN" localhost:8081/api/v1/reconcile | jq -r .run_id)
+# …later…
+curl -sS -H "Authorization: Bearer $RECON_API_TOKEN" "localhost:8081/api/v1/changes?since=$run" | jq .summary
+```
 
 ## `GET /api/v1/records/{transaction}`
 
