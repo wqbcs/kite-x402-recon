@@ -103,12 +103,13 @@ Evidence supplied for registration review:
 | 2026-12-01 | `1cf8c0a` | `inspect` / `GET /api/v1/records/{tx}` answer a double-claimed hash as `unknown` (reason names both invoices) instead of returning the first claim as matched; `lookup::claims` + `duplicate_claim_reason`, CLI and HTTP cases, 108-test count |
 | 2026-12-02 | `376335f` | `GET /metrics`: Prometheus exposition for `serve` (route-template request counters, runs/failures/duration, outcome gauges, cache hits/misses), same bearer token as the API, scrape + alert examples; 115-test count |
 | 2026-12-03 | `c24c4f2` | `GET /api/v1/changes?since=<run_id>`: `flipped`/`appeared` events with both outcomes and the newer reason, `records_delta` instead of ambiguous disappearances, process-local run history (`server.change_history`, 404 naming the retained window), deterministic `event_id`; `run_id` in body and `X-Recon-Run` header; 127-test count |
+| 2026-12-03 | `e2c4e2d` | flip alerts: `server.webhook_url` pushes a run pair's flips (Slack/Discord-compatible `text` plus structured events), every `flipped` record and an `appeared` one only when it already reads mismatched/failed/unknown, detached from the response, bounded retries, once per pair, https-unless-loopback guard; `recon_alerts_total{result}` on `/metrics`; 138-test count |
 
 ## 4. Test, build and lint results
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Tests | `cargo test --all-targets` | 127 passed (73 unit, 6 capture CLI, 9 scan CLI, 13 inspect CLI, 26 HTTP), 0 failed |
+| Tests | `cargo test --all-targets` | 138 passed (82 unit, 6 capture CLI, 9 scan CLI, 13 inspect CLI, 28 HTTP), 0 failed |
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
 | Format | `cargo fmt --all --check` | clean |
 | Docs | `cargo doc --no-deps` | no warnings |
@@ -129,6 +130,9 @@ The same verdicts as spreadsheet rows (one row per record, one per orphan):
 cargo run -- --config recon.example.toml scan --format csv --out report.csv
 # report.csv: 9 lines (header + 7 records + 1 orphan); comma-bearing reasons are quoted
 ```
+
+Flip alerts need a receiver; any loopback HTTP endpoint that answers `200` works. `EVIDENCE.md`
+records the exact commands, the delivered body and the counter movement from a real `serve` run.
 
 Real Kite testnet (2026-11-22, tip `22045329`):
 
