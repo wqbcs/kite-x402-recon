@@ -200,6 +200,27 @@ Key fields:
 | `server.refresh_seconds` | The window one served report stays valid for; also what `Cache-Control` advertises. |
 | `server.request_timeout_seconds` | Deadline for one reconciliation behind a request (`504` after it) and for `/readyz` (`503`). Default 15, `1..=300`. |
 | `server.change_history` | How many runs `serve` keeps for `/api/v1/changes?since=` (`RECON_CHANGE_HISTORY`). Default 10, `1..=1000`; process-local, emptied by a restart. |
+| `server.webhook_url` | Where a run's flips are POSTed (`RECON_WEBHOOK_URL`). Empty disables alerting. The URL **is** the credential, so plaintext `http://` is only accepted for loopback hosts. |
+| `server.webhook_max_attempts` | Attempts per run pair before giving up. Default 3, `1..=10`. |
+| `server.webhook_timeout_seconds` | Upper bound on one alert POST. Default 5, `1..=60`. |
+
+### Flip alerts
+
+`GET /api/v1/changes` is pull: the person on call learns about a flip when they next poll. Set
+`server.webhook_url` and `serve` pushes instead, posting one JSON body per run pair that has
+something worth waking up for:
+
+- every `flipped` record — it answered differently than the previous run;
+- an `appeared` record only when it already reads `mismatched`, `failed` or `unknown`. New invoices
+  that read `matched` or `pending` do not page anyone: payment traffic would bury the flips.
+
+The body carries a Slack/Discord-compatible `text` line plus the structured events, so a receiver
+can either render it or route on `event: "recon.flip"`. `event_id` is the idempotency key — it is
+derived from the pair of runs and the transition, so the same event always has the same id.
+
+Three limits are deliberate: a delivery failure never changes the reconcile answer (it is a counter
+and a log line, attempted after the report is built); the pending queue is this process's memory and
+a restart drops it; and a run pair is posted at most once per process.
 
 ## Ledger record format
 
@@ -275,7 +296,7 @@ points one transfer at two invoices. `scan` still reports the first claim as mat
 | --- | --- |
 | `GET /healthz` | `{"status":"ok","mode":…,"chain_id":…,"auth":"bearer"\|"disabled"}` — liveness, never touches the chain |
 | `GET /readyz` | Readiness: reads a chain tip **and** parses the ledger; `{"status":"ready","tip":…,"records":…}`, or `503` naming the failing side |
-| `GET /metrics` | Prometheus text exposition: request counters by route template and status, reconcile runs/failures/duration, record gauges by outcome, cache hits and misses. Process-local (resets on restart); requires the same bearer token as `/api/v1/*` when one is configured |
+| `GET /metrics` | Prometheus text exposition: request counters by route template and status, reconcile runs/failures/duration, record gauges by outcome, cache hits and misses, webhook dispatches by result. Process-local (resets on restart); requires the same bearer token as `/api/v1/*` when one is configured |
 | `GET /api/v1/reconcile` | Full report JSON, same shape as `scan --format json`; `Cache-Control: max-age=<refresh_seconds>` plus `X-Recon-Cache: hit\|miss\|bypass`, because one report is retained for that window; `run_id` / `X-Recon-Run` names the run for `?since=` |
 | `GET /api/v1/records/{transaction}` | One settlement judged on its own: the ledger record plus its outcome, reason, block and confirmations, at the tip it used. `unknown` when two records claim the hash (the reason names both). `400` for a malformed hash, `404` when the ledger never mentions it, `no-store` because confirmations age |
 | `GET /api/v1/changes?since=<run_id>` | What moved since the run you last saw: `flipped` and `appeared` records with both outcomes, plus a record-count delta. `no-store`; `404` for a run this process no longer holds |
@@ -341,6 +362,10 @@ receipt normalisation, `capture → scan` round trip, bearer auth, JSON shape, e
 - **Log search is block-window based**, not timestamp-optimised: a very old record needs a larger
   `search_lookback_blocks` (bounded to 200 000) and a provider that allows that range for `eth_getLogs`.
 - **No websocket subscriptions**: reconciliation is pull-based (`scan` or polling `serve`).
+- **Alerts ride on runs, not on a timer**: `serve` reconciles when a request arrives, so a flip is
+  detected and pushed only when something polled. Point an uptime check (or a cron `curl`) at
+  `/api/v1/reconcile` until a self-scheduling loop exists; without traffic there are no runs to
+  compare. Delivery is best effort: the queue is this process's memory.
 - **Token decimals come from config or `eth_call`** at probe time; if the contract is non-standard,
   set `chain.token_decimals` explicitly.
 - **Mainnet is untested by this repo's CI**: mainnet parameters are presets only; verify the token

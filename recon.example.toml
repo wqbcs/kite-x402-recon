@@ -51,6 +51,14 @@ refresh_seconds = 30
 # Longest a request waits for one reconciliation (and for a readiness probe)
 # before answering 504 / 503 instead of hanging on a stuck RPC. 1..=300.
 request_timeout_seconds = 15
+# Runs kept so GET /api/v1/changes?since= can name a baseline. Process-local.
+change_history = 10
+# Where flips are pushed. Empty disables alerting. The URL is the credential
+# (Slack/Discord model), so plaintext http:// is only accepted on loopback.
+webhook_url = ""
+# Attempts per run pair, and the deadline on one POST. 1..=10 and 1..=60.
+webhook_max_attempts = 3
+webhook_timeout_seconds = 5
 
 [mock]
 fixture = "fixtures/chain_mock.json"

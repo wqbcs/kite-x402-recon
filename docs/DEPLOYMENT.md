@@ -204,6 +204,41 @@ Pollers that need "did anything move" rather than "where do things stand" should
   between two polls. With `refresh_seconds=30` and `change_history=10`, a poller tolerates about five
   minutes of downtime before it has to re-baseline.
 
+## Push alerts (webhook)
+
+Polling assumes someone is watching. `server.webhook_url` (env `RECON_WEBHOOK_URL`) makes `serve`
+POST a run's flips instead, so the person on call hears about a `matched → mismatched` settlement
+without opening a dashboard. `docs/API.md` has the payload; this is the operational side.
+
+**Slack and Discord both work as-is**, because the body carries a `text` field:
+
+```bash
+# Slack incoming webhook
+export RECON_WEBHOOK_URL="https://hooks.slack.com/services/T000/B000/xxxx"
+# Discord: append /slack to a channel webhook URL for the same shape
+export RECON_WEBHOOK_URL="https://discord.com/api/webhooks/123/abc/slack"
+```
+
+Put a receiver of your own in front if the payload must stay internal: it gets the structured
+events, and `event_id` is the idempotency key (the same event always has the same id, so a duplicate
+is droppable at the receiver).
+
+What to know before switching this on:
+
+- **Alerts ride on runs.** `serve` reconciles when a request arrives, so a flip is only detectable
+  when something polled. Keep the uptime check (or a cron `curl`) pointed at
+  `/api/v1/reconcile`; with no traffic there are no runs and no alerts. A self-scheduling loop is
+  not implemented yet — the limitation is stated rather than implied.
+- **Best effort, deliberately.** Deliveries are attempted after the report is answered, retried
+  `server.webhook_max_attempts` times with backoff, then counted and logged
+  (`recon_alerts_total{result="failed"}`). The pending queue is the process's memory: a restart
+  drops it, and nothing pretends otherwise.
+- **The URL is the credential.** `https` is required except for loopback hosts, which is why a
+  misconfigured `http://` remote URL fails at startup (`78`) instead of leaking a payload.
+- **One post per run pair per process.** A repeated dispatch of the same pair is counted as
+  `already_sent`; the next run produces its own pair with the current state, so a missed page is
+  replaced by a fresh one rather than replayed.
+
 ## Failure modes
 
 | Symptom | Cause | Action |

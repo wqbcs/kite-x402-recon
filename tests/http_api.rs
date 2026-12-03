@@ -68,6 +68,7 @@ fn state_with_ledger(token: Option<&str>, ledger_path: &str) -> AppState {
         cache: Default::default(),
         history: Default::default(),
         metrics: Arc::new(test_metrics()),
+        alerts: None,
     }
 }
 
@@ -900,4 +901,303 @@ fn run_header(headers: &axum::http::HeaderMap) -> Option<String> {
         .get("x-recon-run")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned)
+}
+
+/// A loopback receiver for webhook posts, on a plain socket so the test does not
+/// depend on any runtime staying alive, plus a thread that accepts up to
+/// `statuses.len()` requests and answers each with the next status.
+fn alert_receiver(
+    statuses: Vec<u16>,
+) -> (
+    String,
+    Arc<std::sync::Mutex<Vec<String>>>,
+    std::thread::JoinHandle<()>,
+) {
+    let listener = match std::net::TcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => listener,
+        Err(e) => panic!("bind: {e}"),
+    };
+    let url = match listener.local_addr() {
+        Ok(addr) => format!("http://{addr}/hook"),
+        Err(e) => panic!("addr: {e}"),
+    };
+    if let Err(e) = listener.set_nonblocking(true) {
+        panic!("nonblocking: {e}");
+    }
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let handle = {
+        let bodies = Arc::clone(&bodies);
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            for status in statuses {
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            if std::time::Instant::now() > deadline {
+                                return;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        Err(e) => panic!("accept: {e}"),
+                    }
+                };
+                let _ = socket.set_nonblocking(false);
+                let body = read_one_request(&mut socket);
+                bodies
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(body);
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                );
+                let _ = std::io::Write::write_all(&mut socket, reply.as_bytes());
+            }
+        })
+    };
+    (url, bodies, handle)
+}
+
+fn read_one_request(socket: &mut std::net::TcpStream) -> String {
+    use std::io::Read;
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        let read = match socket.read(&mut chunk) {
+            Ok(read) => read,
+            Err(_) => return String::new(),
+        };
+        if read == 0 {
+            return String::new();
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        let Some(head) = buffer
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|i| i + 4)
+        else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&buffer).into_owned();
+        let length = text.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())?
+        });
+        let length = length.unwrap_or(0);
+        if buffer.len() >= head + length {
+            return String::from_utf8_lossy(&buffer[head..head + length]).into_owned();
+        }
+    }
+}
+
+/// One request through the real router on `runtime`, returning status and body.
+fn request_on(
+    runtime: &tokio::runtime::Runtime,
+    app: axum::Router,
+    path: &str,
+    token: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().uri(path);
+    if let Some(token) = token {
+        builder = builder.header("authorization", format!("Bearer {token}"));
+    }
+    let request = match builder.body(Body::empty()) {
+        Ok(request) => request,
+        Err(e) => panic!("request: {e}"),
+    };
+    let (status, bytes) = runtime.block_on(async move {
+        let response = match app.oneshot(request).await {
+            Ok(response) => response,
+            Err(e) => panic!("oneshot: {e}"),
+        };
+        let status = response.status();
+        let bytes = match response.into_body().collect().await {
+            Ok(collected) => collected.to_bytes().to_vec(),
+            Err(e) => panic!("body: {e}"),
+        };
+        (status, bytes)
+    });
+    let value = match serde_json::from_slice::<Value>(&bytes) {
+        Ok(value) => value,
+        Err(e) => panic!("json: {e}"),
+    };
+    (status, value)
+}
+
+/// Seed a run whose verdict for the first record differs from the live ledger, so
+/// the run the handler produces next is a flip against it. Returns the record id
+/// and the two labels the alert must carry.
+fn seed_a_flip(
+    base: &AppState,
+    runtime: &tokio::runtime::Runtime,
+) -> (String, &'static str, &'static str) {
+    use kite_x402_recon::model::Outcome;
+    let live = match runtime.block_on(
+        base.reconciler
+            .report(&*base.ledger, kite_x402_recon::model::now_unix()),
+    ) {
+        Ok(report) => report,
+        Err(e) => panic!("report: {e}"),
+    };
+    let mut baseline = live;
+    let flipped = baseline.records[0].id.clone();
+    let live_outcome = baseline.records[0].outcome;
+    // Any outcome other than `pending` works as the seeded side: `pending` and
+    // `mismatched` are the two verdicts a payment actually moves between.
+    let seeded = if live_outcome == Outcome::Pending {
+        Outcome::Mismatched
+    } else {
+        Outcome::Pending
+    };
+    baseline.records[0].outcome = seeded;
+    baseline.records[0].reason = "seeded baseline verdict".to_string();
+    let seeded_run = runtime.block_on(base.history.record(baseline));
+    assert_eq!(seeded_run.run_id, "r1");
+    (flipped, label(seeded), label(live_outcome))
+}
+
+fn label(outcome: kite_x402_recon::model::Outcome) -> &'static str {
+    use kite_x402_recon::model::Outcome;
+    match outcome {
+        Outcome::Matched => "matched",
+        Outcome::Pending => "pending",
+        Outcome::Mismatched => "mismatched",
+        Outcome::Failed => "failed",
+        Outcome::Unknown => "unknown",
+    }
+}
+
+#[test]
+fn a_flip_is_pushed_to_the_configured_webhook() {
+    use kite_x402_recon::alerts::{AlertConfig, AlertNotifier};
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => panic!("runtime: {e}"),
+    };
+    let base = state(Some("s3cret"));
+    let (flipped, before, after) = seed_a_flip(&base, &runtime);
+
+    let (url, bodies, receiver) = alert_receiver(vec![200]);
+    let notifier = match AlertNotifier::new(&AlertConfig {
+        url,
+        max_attempts: 1,
+        timeout: std::time::Duration::from_secs(2),
+    }) {
+        Ok(notifier) => notifier,
+        Err(e) => panic!("notifier: {e}"),
+    };
+    let metrics = Arc::clone(&base.metrics);
+    let app = router(AppState {
+        alerts: Some(Arc::new(notifier)),
+        ..base
+    });
+
+    let (status, body) = request_on(&runtime, app, "/api/v1/reconcile", Some("s3cret"));
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["run_id"], "r2");
+
+    // The POST is detached from the response, so the receiver's thread is what
+    // bounds the wait: it exits once the delivery arrives or ten seconds pass.
+    if let Err(e) = receiver.join() {
+        panic!("receiver: {e:?}");
+    }
+    let bodies = bodies
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(bodies.len(), 1, "one flip, one post");
+    let payload = match serde_json::from_str::<Value>(&bodies[0]) {
+        Ok(payload) => payload,
+        Err(e) => panic!("payload: {e} in {}", bodies[0]),
+    };
+    assert_eq!(payload["event"], "recon.flip");
+    assert_eq!(payload["since"], "r1");
+    assert_eq!(payload["latest"], "r2");
+    assert_eq!(payload["flips"], 1);
+    assert_eq!(payload["events"][0]["record_id"], flipped.as_str());
+    assert_eq!(payload["events"][0]["before"], before);
+    assert_eq!(payload["events"][0]["after"], after);
+    assert!(
+        payload["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(flipped.as_str()),
+        "{payload}"
+    );
+
+    // The counter is incremented after the POST returns, which is a moment after
+    // the receiver answers, so poll briefly instead of racing it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let (scrape, _) = match metrics.render() {
+            Ok(rendered) => rendered,
+            Err(e) => panic!("render: {e}"),
+        };
+        if scrape.contains("recon_alerts_total{result=\"sent\"} 1") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the delivered alert was never counted: {scrape}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_dead_webhook_never_changes_the_answer() {
+    use kite_x402_recon::alerts::{AlertConfig, AlertNotifier};
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => panic!("runtime: {e}"),
+    };
+    let base = state(Some("s3cret"));
+    seed_a_flip(&base, &runtime);
+    let notifier = match AlertNotifier::new(&AlertConfig {
+        // Nothing listens on port 1: every attempt is refused immediately.
+        url: "http://127.0.0.1:1/hook".to_string(),
+        max_attempts: 2,
+        timeout: std::time::Duration::from_secs(1),
+    }) {
+        Ok(notifier) => notifier,
+        Err(e) => panic!("notifier: {e}"),
+    };
+    let metrics = Arc::clone(&base.metrics);
+    let app = router(AppState {
+        alerts: Some(Arc::new(notifier)),
+        ..base
+    });
+
+    let (status, body) = request_on(&runtime, app, "/api/v1/reconcile", Some("s3cret"));
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a webhook that is down must never turn an audit into an error"
+    );
+    assert_eq!(body["run_id"], "r2");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let (scrape, _) = match metrics.render() {
+            Ok(rendered) => rendered,
+            Err(e) => panic!("render: {e}"),
+        };
+        if scrape.contains("recon_alerts_total{result=\"failed\"} 1") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the failed delivery was never counted: {scrape}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }

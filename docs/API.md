@@ -76,6 +76,7 @@ It describes **this process**, not stored history: counters reset on restart.
 | `recon_records` | gauge | `outcome` | Records in the most recent computed report, by `matched`/`pending`/`mismatched`/`failed`/`unknown`/`orphans`. Every outcome exists at zero before the first run, so "no mismatches" and "never measured" are distinguishable. |
 | `recon_cache_hits_total` | counter | — | Reconcile requests answered from the retained report. |
 | `recon_cache_misses_total` | counter | — | Reconcile requests that had to compute a report. |
+| `recon_alerts_total` | counter | `result` | Webhook dispatches by result: `sent`, `failed`, `already_sent` (this pair was already posted), `nothing` (the pair had no alertable event). All four exist at zero from the first scrape. |
 
 Deliberate omissions: no transaction hash, payer, invoice id or client address is ever a label —
 those are unbounded cardinality and would turn a scrape into a memory leak. `at_block` replays are
@@ -275,6 +276,64 @@ run=$(curl -sS -H "Authorization: Bearer $RECON_API_TOKEN" localhost:8081/api/v1
 # …later…
 curl -sS -H "Authorization: Bearer $RECON_API_TOKEN" "localhost:8081/api/v1/changes?since=$run" | jq .summary
 ```
+
+## Outbound: flip alerts (webhook)
+
+The endpoints above are pull. With `server.webhook_url` set, `serve` also **pushes** one JSON POST
+per run pair that has something worth waking up for. The route is outbound, so there is no status
+code to read; the effect is visible in `recon_alerts_total` and in the log.
+
+**What is sent.** Every `flipped` record, plus an `appeared` record only when it already reads
+`mismatched`, `failed` or `unknown`. New invoices that read `matched` or `pending` are not sent:
+payment traffic would bury the flips that matter.
+
+**Body:**
+
+```json
+{
+  "text": "recon: 1 change on chain 2368 (r1→r2); inv_ok matched→mismatched: receipt settled 10000 atomic units, 20000 were expected",
+  "event": "recon.flip",
+  "chain_id": 2368,
+  "since": "r1",
+  "latest": "r2",
+  "chain_tip": 1000,
+  "generated_at": "2026-12-03T09:05:56Z",
+  "window_minutes": 60,
+  "flips": 1,
+  "appeared": 0,
+  "events": [
+    {
+      "event_id": "r1:r2:inv_ok:matched->mismatched",
+      "kind": "flipped",
+      "record_id": "inv_ok",
+      "tx_hash": "0x1111…",
+      "before": "matched",
+      "after": "mismatched",
+      "reason": "receipt settled 10000 atomic units, 20000 were expected"
+    }
+  ]
+}
+```
+
+`text` is what Slack and Discord render for an incoming webhook; `event` is a constant so a
+structured receiver can route on it; `events` is the same shape as `/api/v1/changes`, minus the
+wrapper. `event_id` is the idempotency key: it is derived from `(since, latest, record, transition)`,
+so the same event always carries the same id and a receiver can drop a repeat.
+
+**Delivery contract.**
+
+- One POST per run pair, at most once per process (a repeated dispatch of the same pair is counted
+  as `already_sent` and not sent again).
+- Failed attempts are retried up to `server.webhook_max_attempts` times with exponential backoff
+  (200 ms, doubling), each bounded by `server.webhook_timeout_seconds`.
+- A delivery failure never changes the reconcile answer: the report is computed, cached and returned
+  first, and the POST runs detached. Down receiver ⇒ `recon_alerts_total{result="failed"}` plus a
+  warning log, nothing else.
+- The URL is the credential. `https` is required, except for loopback hosts (`127.0.0.1`,
+  `localhost`, `::1`) where `http` is allowed for local receivers.
+- Alerts ride on runs: a flip is only detectable when a run is produced, and `serve` produces one
+  when a request arrives. Until a self-scheduling loop exists, point an uptime check or a cron
+  `curl` at `/api/v1/reconcile`.
 
 ## `GET /api/v1/records/{transaction}`
 

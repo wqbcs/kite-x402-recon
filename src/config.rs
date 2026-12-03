@@ -143,6 +143,13 @@ pub struct ServerConfig {
     /// How many runs `serve` keeps so `/api/v1/changes?since=` can name a
     /// baseline. Process-local: a restart empties the history.
     pub change_history: u64,
+    /// Where to POST flip alerts. Empty disables alerting; the URL *is* the
+    /// credential (Slack/Discord model), so a non-loopback value must be https.
+    pub webhook_url: String,
+    /// Attempts per run pair before giving up on one alert.
+    pub webhook_max_attempts: u32,
+    /// Upper bound on a single alert POST.
+    pub webhook_timeout_seconds: u64,
 }
 
 impl Default for ServerConfig {
@@ -153,6 +160,9 @@ impl Default for ServerConfig {
             refresh_seconds: 30,
             request_timeout_seconds: 15,
             change_history: crate::changes::DEFAULT_HISTORY as u64,
+            webhook_url: String::new(),
+            webhook_max_attempts: crate::alerts::DEFAULT_MAX_ATTEMPTS,
+            webhook_timeout_seconds: crate::alerts::DEFAULT_TIMEOUT_SECONDS,
         }
     }
 }
@@ -284,6 +294,19 @@ impl Config {
                 ReconError::Config("RECON_CHANGE_HISTORY must be an integer".into())
             })?;
         }
+        if let Some(value) = env("RECON_WEBHOOK_URL") {
+            self.server.webhook_url = value;
+        }
+        if let Some(value) = env("RECON_WEBHOOK_MAX_ATTEMPTS") {
+            self.server.webhook_max_attempts = value.parse().map_err(|_| {
+                ReconError::Config("RECON_WEBHOOK_MAX_ATTEMPTS must be an integer".into())
+            })?;
+        }
+        if let Some(value) = env("RECON_WEBHOOK_TIMEOUT_SECONDS") {
+            self.server.webhook_timeout_seconds = value.parse().map_err(|_| {
+                ReconError::Config("RECON_WEBHOOK_TIMEOUT_SECONDS must be an integer".into())
+            })?;
+        }
         if let Some(value) = env("RECON_MOCK_FIXTURE") {
             self.mock.fixture = value;
         }
@@ -361,6 +384,17 @@ impl Config {
                 "server.change_history must be 1..=1000".into(),
             ));
         }
+        if !(1..=10).contains(&self.server.webhook_max_attempts) {
+            return Err(ReconError::Config(
+                "server.webhook_max_attempts must be 1..=10".into(),
+            ));
+        }
+        if !(1..=60).contains(&self.server.webhook_timeout_seconds) {
+            return Err(ReconError::Config(
+                "server.webhook_timeout_seconds must be 1..=60".into(),
+            ));
+        }
+        require_webhook_url(&self.server.webhook_url)?;
         if self.server.bind.trim().is_empty() {
             return Err(ReconError::Config("server.bind is required".into()));
         }
@@ -445,6 +479,54 @@ fn require_http_url(field: &str, value: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// A webhook URL carries the payload to a receiver, and for Slack/Discord-style
+/// hooks the URL *is* the credential. So plaintext is only acceptable on the
+/// loopback interface, where the bytes never reach a wire; anything else has to
+/// be https, otherwise the settlement state of the gateway is readable by anyone
+/// on the path.
+fn require_webhook_url(value: &str) -> Result<()> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(());
+    }
+    require_http_url("server.webhook_url", value)?;
+    if value.to_ascii_lowercase().starts_with("https://") {
+        return Ok(());
+    }
+    if is_loopback_host(url_host(value)) {
+        return Ok(());
+    }
+    Err(ReconError::Config(format!(
+        "server.webhook_url must use https unless the host is loopback (got {value}); \
+         the URL is the credential and a plaintext hop leaks the alert payload"
+    )))
+}
+
+/// Host part of an already-scheme-checked URL, without userinfo, port or path.
+fn url_host(url: &str) -> &str {
+    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if let Some(rest) = host_port.strip_prefix('[') {
+        // Bracketed IPv6 literal: the host is what is inside the brackets.
+        return rest.split_once(']').map_or(rest, |(host, _)| host);
+    }
+    host_port.split(':').next().unwrap_or(host_port)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|addr| addr.is_loopback())
 }
 
 /// `0x` + 40 hex characters, compared case-insensitively elsewhere.
@@ -549,5 +631,49 @@ mod tests {
         assert!(validate_address("pay_to", "0x3Fdd283C4c43A60398bf93CA01a8a8BD773a755b").is_ok());
         assert!(validate_address("pay_to", "0x123").is_err());
         assert!(validate_address("pay_to", "3Fdd283C4c43A60398bf93CA01a8a8BD773a755b").is_err());
+    }
+
+    #[test]
+    fn a_webhook_url_is_only_accepted_unencrypted_on_loopback() {
+        // The URL is the credential (Slack/Discord style), so a plaintext post to
+        // a remote host would hand the payload to the network path.
+        let with_url = |url: &str| {
+            let mut cfg = live_config();
+            cfg.server.webhook_url = url.to_string();
+            cfg.validate()
+        };
+        assert!(with_url("").is_ok(), "empty disables alerting");
+        assert!(with_url("https://hooks.example.com/services/T000").is_ok());
+        assert!(with_url("http://127.0.0.1:9099/hook").is_ok());
+        assert!(with_url("http://localhost:9099/hook").is_ok());
+        assert!(with_url("http://[::1]:9099/hook").is_ok());
+        assert!(with_url("http://hooks.example.com/services/T000").is_err());
+        assert!(with_url("http://10.0.0.7/hook").is_err());
+        assert!(with_url("ftp://hooks.example.com/hook").is_err());
+        assert!(with_url("hooks.example.com/hook").is_err());
+    }
+
+    #[test]
+    fn webhook_attempt_and_timeout_bounds_are_enforced() {
+        let mut cfg = live_config();
+        cfg.server.webhook_max_attempts = 0;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = live_config();
+        cfg.server.webhook_max_attempts = 11;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = live_config();
+        cfg.server.webhook_timeout_seconds = 0;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = live_config();
+        cfg.server.webhook_timeout_seconds = 61;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = live_config();
+        cfg.server.webhook_max_attempts = 3;
+        cfg.server.webhook_timeout_seconds = 5;
+        assert!(cfg.validate().is_ok());
     }
 }

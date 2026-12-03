@@ -28,6 +28,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 [dev-dependencies]
 http-body-util = "0.1"
+# `io-util` is only needed by the tests that stand up a loopback webhook
+# receiver; the binary itself never reads or writes a raw socket.
+tokio = { version = "1", features = ["io-util"] }
 tower = { version = "0.5", features = ["util"] }
 
 [profile.release]

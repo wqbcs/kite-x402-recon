@@ -718,6 +718,36 @@ answer that would read as "nothing changed". A record that simply left the windo
 it only moves `records_delta`, which stayed `0` here because the same seven records were judged both
 times.
 
+## Webhook alerts: a real flip, pushed to a real receiver (2026-12-03)
+
+The change feed above is pull. With `RECON_WEBHOOK_URL` set, `serve` also pushes the run pair's
+flips. Same shape of run as the section above — mock chain, file ledger in a temp dir, loopback bind
+`127.0.0.1:18081`, `RECON_REFRESH_SECONDS=1`, token `demo-token` — with a loopback receiver on
+`127.0.0.1:9099/hook` that saved the body and answered `200`:
+
+```
+first  run: r1 matched=2 pending=1 mismatched=1
+second run: r2 matched=1 pending=1 mismatched=2
+changes   : flipped=1 appeared=0
+--- delivered body ---
+{"text":"recon: 1 change on chain 2368 (r1→r2); inv_ok matched→mismatched: receipt settled 10000 atomic units, 20000 were expected","event":"recon.flip","chain_id":2368,"since":"r1","latest":"r2","chain_tip":1000,"generated_at":"2026-12-03T09:05:56Z","window_minutes":60,"flips":1,"appeared":0,"events":[{"event_id":"r1:r2:inv_ok:matched->mismatched","kind":"flipped","record_id":"inv_ok","tx_hash":"0x1111…","before":"matched","after":"mismatched","reason":"receipt settled 10000 atomic units, 20000 were expected"}]}
+```
+
+The flip in that run is an **underpayment**: the invoice was raised to 20 000 atomic units while the
+receipt still carried 10 000. (The first attempt at this demo shrank the invoice to 9 000 instead, so
+the 10 000 receipt overpaid it — judged `matched`, no event, which is the trigger rule working.)
+
+Two operational notes from the run: the delivery arrived while the reconcile response had already
+returned `200` (the POST runs detached, so a slow receiver is invisible to the caller), and on this
+Windows host the first outbound request paid about five seconds of system-proxy discovery before it
+reached loopback — inside the default `webhook_timeout_seconds=5`, but worth knowing when setting
+that bound on Windows. The counter moved only after the response, so `recon_alerts_total` is read
+after the delivery, not in the same instant as the report.
+
+What the run does **not** prove: delivery across a restart (the queue is memory), and detection with
+no traffic at all (a run has to be produced for a pair to exist). Both are stated as limits in the
+README and `docs/DEPLOYMENT.md` rather than papered over.
+
 ## Boundaries stated up front
 
 - Fixtures are synthetic; no recorded mainnet/testnet settlement data ships with the repo.

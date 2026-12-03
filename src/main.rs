@@ -10,7 +10,7 @@ use kite_x402_recon::config::Config;
 use kite_x402_recon::model::{format_unix, now_unix};
 use kite_x402_recon::server::{router, AppState};
 use kite_x402_recon::{
-    capture, chain_from_config, ledger_from_config, lookup, metrics, mode_label, model,
+    alerts, capture, chain_from_config, ledger_from_config, lookup, metrics, mode_label, model,
     reconciler_from_config, report,
 };
 use tracing_subscriber::EnvFilter;
@@ -775,6 +775,27 @@ async fn serve(
             return ExitCode::from(70);
         }
     };
+    let alerts = match alerts::AlertConfig::from_parts(
+        &config.server.webhook_url,
+        config.server.webhook_max_attempts,
+        std::time::Duration::from_secs(config.server.webhook_timeout_seconds),
+    ) {
+        Some(alert_config) => match alerts::AlertNotifier::new(&alert_config) {
+            Ok(notifier) => {
+                tracing::info!(
+                    attempts = alert_config.max_attempts,
+                    timeout_seconds = alert_config.timeout.as_secs(),
+                    "flip alerts enabled"
+                );
+                Some(std::sync::Arc::new(notifier))
+            }
+            Err(e) => {
+                tracing::error!("cannot build the webhook client: {e}");
+                return ExitCode::from(78);
+            }
+        },
+        None => None,
+    };
     let state = AppState {
         reconciler: std::sync::Arc::new(reconciler_from_config(config, chain)),
         ledger,
@@ -785,6 +806,7 @@ async fn serve(
         cache: Default::default(),
         history: kite_x402_recon::changes::RunHistory::new(config.server.change_history as usize),
         metrics: std::sync::Arc::new(metrics),
+        alerts,
     };
     let bind = bind.unwrap_or_else(|| config.server.bind.clone());
     let listener = match tokio::net::TcpListener::bind(&bind).await {

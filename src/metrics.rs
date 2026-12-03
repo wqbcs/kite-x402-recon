@@ -28,6 +28,11 @@ const RECONCILE_DURATION: &str = "recon_reconcile_duration_seconds";
 const RECORDS: &str = "recon_records";
 const CACHE_HITS: &str = "recon_cache_hits_total";
 const CACHE_MISSES: &str = "recon_cache_misses_total";
+const ALERTS: &str = "recon_alerts_total";
+
+/// Every result exists from the first scrape, so "no alerts fired" reads as
+/// four zeros instead of a missing sample.
+const ALERT_RESULTS: [&str; 4] = ["sent", "failed", "already_sent", "nothing"];
 
 const OUTCOMES: [&str; 6] = [
     "matched",
@@ -48,6 +53,7 @@ pub struct Metrics {
     records: IntGaugeVec,
     cache_hits: IntCounter,
     cache_misses: IntCounter,
+    alerts: IntCounterVec,
 }
 
 impl Metrics {
@@ -94,6 +100,13 @@ impl Metrics {
             CACHE_MISSES,
             "Reconcile requests that had to compute a report (the stored one had aged out).",
         )?;
+        let alerts = IntCounterVec::new(
+            Opts::new(
+                ALERTS,
+                "Webhook dispatches by result (sent, failed, already_sent, nothing).",
+            ),
+            &["result"],
+        )?;
 
         for collector in [
             Box::new(http_requests.clone()) as Box<dyn prometheus::core::Collector>,
@@ -103,6 +116,7 @@ impl Metrics {
             Box::new(records.clone()),
             Box::new(cache_hits.clone()),
             Box::new(cache_misses.clone()),
+            Box::new(alerts.clone()),
         ] {
             registry.register(collector)?;
         }
@@ -111,6 +125,9 @@ impl Metrics {
         // would make "no mismatches" and "gauge never set" look identical.
         for outcome in OUTCOMES {
             records.with_label_values(&[outcome]).set(0);
+        }
+        for result in ALERT_RESULTS {
+            alerts.with_label_values(&[result]).inc_by(0);
         }
 
         Ok(Self {
@@ -122,6 +139,7 @@ impl Metrics {
             records,
             cache_hits,
             cache_misses,
+            alerts,
         })
     }
 
@@ -147,6 +165,12 @@ impl Metrics {
 
     pub fn observe_cache_miss(&self) {
         self.cache_misses.inc();
+    }
+
+    /// One webhook dispatch, labeled by what it did. `result` is a closed set of
+    /// four strings, so a caller cannot grow the cardinality by accident.
+    pub fn observe_alert(&self, result: &str) {
+        self.alerts.with_label_values(&[result]).inc();
     }
 
     fn set_outcomes(&self, summary: &Summary) {
@@ -194,6 +218,7 @@ mod tests {
         metrics.observe_http("/api/v1/records/{transaction}", 401);
         metrics.observe_cache_hit();
         metrics.observe_cache_miss();
+        metrics.observe_alert("sent");
 
         let summary = Summary {
             total: 3,
@@ -214,6 +239,8 @@ mod tests {
         ));
         assert!(body.contains("recon_cache_hits_total 1"));
         assert!(body.contains("recon_cache_misses_total 1"));
+        assert!(body.contains("recon_alerts_total{result=\"sent\"} 1"));
+        assert!(body.contains("recon_alerts_total{result=\"failed\"} 0"));
         assert!(body.contains("recon_reconcile_runs_total 1"));
         assert!(body.contains("recon_records{outcome=\"matched\"} 2"));
         assert!(body.contains("recon_records{outcome=\"pending\"} 0"));

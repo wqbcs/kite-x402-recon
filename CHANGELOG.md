@@ -7,6 +7,18 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- Push alerts: `server.webhook_url` (`RECON_WEBHOOK_URL`) makes `serve` POST a run pair's flips to
+  a webhook, so the person on call hears about a `matched → mismatched` settlement without polling.
+  The body carries a Slack/Discord-compatible `text` line plus the structured events from the change
+  feed, with `event_id` as the idempotency key. Trigger rule: every `flipped` record, plus an
+  `appeared` record only when it already reads `mismatched`/`failed`/`unknown` — a new `matched`
+  invoice must not page anyone. Delivery is detached from the response (a dead receiver costs a
+  counter and a log line, never a failed reconcile), retried `server.webhook_max_attempts` times
+  with backoff, bounded by `server.webhook_timeout_seconds`, and posted at most once per run pair
+  per process. The URL is the credential, so a non-loopback `http://` URL is rejected at startup.
+  New `recon_alerts_total{result}` counter on `/metrics`, with all four results present at zero.
+  Limits stated in the README: the queue is process memory, and alerts ride on runs — a run has to
+  be produced, which today means something polled.
 - `GET /api/v1/changes?since=<run_id>`: what moved between two runs, so a poller no longer has to
   download two reports and diff them by eye. Every windowed report now carries `run_id` in the body
   and `X-Recon-Run` in the header (a cache hit replays the same id); handing it back as `since`

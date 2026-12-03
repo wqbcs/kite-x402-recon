@@ -34,6 +34,9 @@ pub struct AppState {
     pub history: RunHistory,
     /// Process-local Prometheus counters and gauges for `/metrics`.
     pub metrics: Arc<Metrics>,
+    /// Where flips are pushed. `None` means alerting is off, which is the
+    /// default: a read-only reconciler must not post anywhere until told to.
+    pub alerts: Option<Arc<crate::alerts::AlertNotifier>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -44,6 +47,7 @@ impl std::fmt::Debug for AppState {
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .field("mode", &self.mode)
             .field("refresh_seconds", &self.refresh_seconds)
+            .field("alerts", &self.alerts.is_some())
             .finish()
     }
 }
@@ -265,6 +269,7 @@ async fn reconcile(
     // An anchored replay answers a different question about a past window, so it
     // is kept out of the run history: mixing it in would let `?since=` compare a
     // past window against today's chain.
+    let previous_run = state.history.latest_id().await;
     let stored = state.history.record(report).await;
     let mut report = stored.report;
     report.run_id = Some(stored.run_id);
@@ -272,6 +277,26 @@ async fn reconcile(
         report: report.clone(),
         stored_at_unix: now,
     });
+    // A run pair is the only moment a flip is new, so it is the moment to push it.
+    // Detached from the response: the report is already built, and a receiver that
+    // is slow or down must cost a counter and a log line, not a failed reconcile.
+    if let (Some(notifier), Some(previous)) = (state.alerts.clone(), previous_run) {
+        if let SinceOutcome::Changes(set) = state.history.since(&previous).await {
+            let metrics = Arc::clone(&state.metrics);
+            tokio::spawn(async move {
+                let outcome = notifier.dispatch(&set).await;
+                metrics.observe_alert(outcome.label());
+                if let Some(error) = outcome.error() {
+                    tracing::warn!(
+                        since = %set.since,
+                        latest = %set.latest,
+                        %error,
+                        "webhook delivery failed"
+                    );
+                }
+            });
+        }
+    }
     report_response(&state, &report, format, CacheState::Miss)
 }
 
