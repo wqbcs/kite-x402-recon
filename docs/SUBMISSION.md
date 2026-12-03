@@ -113,7 +113,7 @@ Evidence supplied for registration review:
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
 | Format | `cargo fmt --all --check` | clean |
 | Docs | `cargo doc --no-deps` | no warnings |
-| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `289cf3f` (the change feed and its docs): <https://github.com/wqbcs/kite-x402-recon/actions/runs/47019280811> |
+| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `834209a` (flip alerts, their docs and the 138-test count): <https://github.com/wqbcs/kite-x402-recon/actions/runs/47073128650> |
 
 ## 5. Runnable demonstration
 
