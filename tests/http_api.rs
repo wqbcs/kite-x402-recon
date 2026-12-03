@@ -66,11 +66,17 @@ fn state_with_ledger(token: Option<&str>, ledger_path: &str) -> AppState {
         refresh_seconds: 30,
         request_timeout: std::time::Duration::from_secs(15),
         cache: Default::default(),
+        history: Default::default(),
         metrics: Arc::new(test_metrics()),
     }
 }
 
 fn blocking<'a, T>(future: kite_x402_recon::chain::BoxFuture<'a, T>) -> T {
+    blocking_await(future)
+}
+
+/// Run any future to completion on a fresh current-thread runtime.
+fn blocking_await<F: std::future::Future>(future: F) -> F::Output {
     match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -691,4 +697,207 @@ fn metrics_expose_the_scrape_contract_and_track_a_refresh_window() {
         body.contains("recon_records{outcome=\"unknown\"} 2"),
         "{body}"
     );
+}
+
+#[test]
+fn a_report_names_the_run_it_belongs_to() {
+    // The id is what a poller hands back as `?since=`, so it has to be readable
+    // from both the body and a header the CLI can capture with `curl -D-`.
+    let app = router(state(Some("s3cret")));
+    let first = match blocking_request_raw(app.clone(), "/api/v1/reconcile", Some("s3cret")) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(first.0, StatusCode::OK);
+    let body = serde_json::from_slice::<Value>(&first.2).unwrap_or_else(|e| panic!("{e}"));
+    let run_id = body["run_id"].as_str().unwrap_or_default().to_string();
+    assert_eq!(run_id, "r1", "{body}");
+    assert_eq!(
+        run_header(&first.1).as_deref(),
+        Some(run_id.as_str()),
+        "the header must name the same run as the body"
+    );
+
+    // A cache hit replays the same run, not a new id per poll.
+    let second = match blocking_request_raw(app, "/api/v1/reconcile", Some("s3cret")) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(cache_state(&second.1), "hit");
+    assert_eq!(run_header(&second.1).as_deref(), Some(run_id.as_str()));
+}
+
+#[test]
+fn a_replayed_window_is_outside_the_change_history() {
+    // `at_block` asks about a past window; letting it become "the latest run"
+    // would make `?since=` diff today's chain against a historical replay.
+    let app_state = state(Some("s3cret"));
+    let app = router(app_state.clone());
+    let replayed = match blocking_request_raw(app, "/api/v1/reconcile?at_block=900", Some("s3cret"))
+    {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(replayed.0, StatusCode::OK);
+    let body = serde_json::from_slice::<Value>(&replayed.2).unwrap_or_else(|e| panic!("{e}"));
+    assert!(body.get("run_id").is_none(), "{body}");
+    assert_eq!(run_header(&replayed.1), None);
+    assert_eq!(blocking_await(app_state.history.latest_id()), None);
+}
+
+#[test]
+fn changes_need_a_baseline_from_this_process() {
+    let app_state = state(Some("s3cret"));
+    let app = router(app_state.clone());
+
+    // Nothing has been reconciled yet: there is no baseline to be relative to.
+    let empty = match blocking_request(app.clone(), "/api/v1/changes?since=r1", Some("s3cret")) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(empty.0, StatusCode::NOT_FOUND);
+    let message = empty.1["error"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("no run has been recorded yet"),
+        "{message}"
+    );
+
+    // Omitting the baseline is a caller mistake the message can explain.
+    let missing = match blocking_request(app.clone(), "/api/v1/changes", Some("s3cret")) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(missing.0, StatusCode::BAD_REQUEST);
+    let message = missing.1["error"].as_str().unwrap_or_default();
+    assert!(message.contains("since is required"), "{message}");
+
+    // A token-protected API protects this feed too.
+    let unauthorized = match blocking_request(app.clone(), "/api/v1/changes?since=r1", None) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(unauthorized.0, StatusCode::UNAUTHORIZED);
+
+    // After one run, an id this process never issued is still a 404, and the
+    // message names the window it *could* answer for.
+    let first = match blocking_request(app.clone(), "/api/v1/reconcile", Some("s3cret")) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(first.0, StatusCode::OK);
+    let unknown = match blocking_request(app, "/api/v1/changes?since=r99", Some("s3cret")) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+    let message = unknown.1["error"].as_str().unwrap_or_default();
+    assert!(message.contains("r99"), "{message}");
+    assert!(message.contains("kept r1..r1"), "{message}");
+}
+
+#[test]
+fn changes_report_the_flip_and_keep_a_shrunken_window_out_of_the_events() {
+    // The two snapshots an operator compares are the ones a poller already has:
+    // take one through the real handler, then record a second run that flips one
+    // verdict and loses another record to the window.
+    let app_state = state(Some("s3cret"));
+    let app = router(app_state.clone());
+    let first = match blocking_request(app.clone(), "/api/v1/reconcile", Some("s3cret")) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(first.0, StatusCode::OK);
+    let run_id = first.1["run_id"].as_str().unwrap_or_default().to_string();
+    assert_eq!(run_id, "r1");
+
+    let mut second = match blocking_await(
+        app_state
+            .reconciler
+            .report(&*app_state.ledger, kite_x402_recon::model::now_unix()),
+    ) {
+        Ok(report) => report,
+        Err(e) => panic!("{e}"),
+    };
+    second.records[0].outcome = kite_x402_recon::model::Outcome::Mismatched;
+    second.records[0].reason = "transfer went to another address".to_string();
+    let flipped_id = second.records[0].id.clone();
+    let dropped_id = second
+        .records
+        .pop()
+        .map(|record| record.id)
+        .unwrap_or_default();
+
+    // A new run is what the server would have stored; the handler is given one
+    // so the test can control exactly what moved between r1 and r2.
+    let stored = blocking_await(app_state.history.record(second));
+
+    let path = format!("/api/v1/changes?since={run_id}");
+    let (status, headers, bytes) = match blocking_request_raw(app, &path, Some("s3cret")) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get("cache-control").and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "a change feed that is cached can hide the movement it exists to report"
+    );
+    assert_eq!(
+        run_header(&headers).as_deref(),
+        Some(stored.run_id.as_str())
+    );
+
+    let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(body["since"], "r1");
+    assert_eq!(body["latest"], stored.run_id.as_str());
+    assert_eq!(body["summary"]["flipped"], 1, "{body}");
+    assert_eq!(body["summary"]["appeared"], 0, "{body}");
+    // One record left the window: visible as a count, never as a per-record
+    // event that could equally mean "aged out" or "the ledger lost it".
+    assert_eq!(body["summary"]["records_delta"], -1, "{body}");
+    assert_eq!(body["changes"].as_array().map(Vec::len), Some(1), "{body}");
+
+    let event = &body["changes"][0];
+    assert_eq!(event["kind"], "flipped");
+    assert_eq!(event["record_id"], flipped_id.as_str());
+    assert_eq!(event["after"], "mismatched");
+    assert_eq!(event["reason"], "transfer went to another address");
+    assert!(
+        event["event_id"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with(&format!(
+                ":{flipped_id}:{}->mismatched",
+                event["before"].as_str().unwrap_or("")
+            )),
+        "{event}"
+    );
+    assert!(
+        !body["changes"]
+            .as_array()
+            .map(|changes| changes
+                .iter()
+                .any(|change| change["record_id"] == dropped_id.as_str()))
+            .unwrap_or(true),
+        "a record that left the window must not appear as an event"
+    );
+
+    // Asking again from the newest run answers "nothing moved" rather than 404.
+    let up_to_date = match blocking_request(
+        router(app_state),
+        &format!("/api/v1/changes?since={}", stored.run_id),
+        Some("s3cret"),
+    ) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(up_to_date.0, StatusCode::OK);
+    assert_eq!(up_to_date.1["summary"]["changes"], 0, "{}", up_to_date.1);
+}
+
+fn run_header(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers
+        .get("x-recon-run")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
 }

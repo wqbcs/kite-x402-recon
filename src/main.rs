@@ -783,6 +783,7 @@ async fn serve(
         refresh_seconds: config.server.refresh_seconds,
         request_timeout: std::time::Duration::from_secs(config.server.request_timeout_seconds),
         cache: Default::default(),
+        history: kite_x402_recon::changes::RunHistory::new(config.server.change_history as usize),
         metrics: std::sync::Arc::new(metrics),
     };
     let bind = bind.unwrap_or_else(|| config.server.bind.clone());

@@ -12,6 +12,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::json;
 
+use crate::changes::{ChangeSet, RunHistory, SinceOutcome};
 use crate::ledger::LedgerSource;
 use crate::lookup::{find_record, normalize_transaction};
 use crate::metrics::Metrics;
@@ -29,6 +30,8 @@ pub struct AppState {
     pub request_timeout: std::time::Duration,
     /// The report `serve` keeps until `refresh_seconds` elapses.
     pub cache: ReportCache,
+    /// Recent reports, so a poller can ask what moved since the last one.
+    pub history: RunHistory,
     /// Process-local Prometheus counters and gauges for `/metrics`.
     pub metrics: Arc<Metrics>,
 }
@@ -70,6 +73,7 @@ pub fn router(state: AppState) -> Router {
         .route("/metrics", get(metrics_endpoint))
         .route("/api/v1/reconcile", get(reconcile))
         .route("/api/v1/records/{transaction}", get(record_lookup))
+        .route("/api/v1/changes", get(changes))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             count_request,
@@ -258,11 +262,76 @@ async fn reconcile(
     state
         .metrics
         .observe_run(started.elapsed().as_secs_f64(), &report.summary);
+    // An anchored replay answers a different question about a past window, so it
+    // is kept out of the run history: mixing it in would let `?since=` compare a
+    // past window against today's chain.
+    let stored = state.history.record(report).await;
+    let mut report = stored.report;
+    report.run_id = Some(stored.run_id);
     *cached = Some(CachedReport {
         report: report.clone(),
         stored_at_unix: now,
     });
     report_response(&state, &report, format, CacheState::Miss)
+}
+
+/// `GET /api/v1/changes?since=<run_id>`: what moved between two runs.
+///
+/// Polling a full report cannot answer this: two snapshots look "mostly fine"
+/// while a single record went `pending → mismatched` in between, and nobody
+/// eyeballs 500 rows every thirty seconds. The baseline has to be a run this
+/// process actually produced, so the answer never invents one — an aged-out or
+/// mistyped id is a `404` that names the retained window.
+async fn changes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = authorize(&state, &headers) {
+        return response;
+    }
+    let Some(since) = params
+        .get("since")
+        .map(|raw| raw.trim())
+        .filter(|raw| !raw.is_empty())
+    else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "since is required: pass the run_id from a GET /api/v1/reconcile response \
+             (body field run_id or the X-Recon-Run header)",
+        );
+    };
+    match state.history.since(since).await {
+        SinceOutcome::UpToDate(set) | SinceOutcome::Changes(set) => changes_response(&set),
+        SinceOutcome::Unknown { since, kept } => error_response(
+            StatusCode::NOT_FOUND,
+            &match kept {
+                Some((oldest, newest)) => format!(
+                    "run {since} is not in the history (kept {oldest}..{newest}); \
+                     ask again with a run_id this process still holds"
+                ),
+                None => format!("run {since} is not in the history; no run has been recorded yet"),
+            },
+        ),
+        SinceOutcome::Empty => error_response(
+            StatusCode::NOT_FOUND,
+            "no run has been recorded yet: poll /api/v1/reconcile once, then ask again",
+        ),
+    }
+}
+
+fn changes_response(set: &ChangeSet) -> Response {
+    let mut response = (StatusCode::OK, Json(set)).into_response();
+    // A change feed ages the moment the next run lands; caching it would tell a
+    // poller "nothing moved" from a copy that predates the movement.
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    if let Ok(value) = header::HeaderValue::from_str(&set.latest) {
+        response.headers_mut().insert(RUN_HEADER, value);
+    }
+    response
 }
 
 /// `GET /api/v1/records/{transaction}`: answer for one settlement instead of a
@@ -450,8 +519,18 @@ fn report_response(
         CACHE_STATE_HEADER,
         header::HeaderValue::from_static(cache_state.as_str()),
     );
+    // The id is also in the body; the header lets a shell client capture it
+    // without parsing JSON.
+    if let Some(run_id) = report.run_id.as_deref() {
+        if let Ok(value) = header::HeaderValue::from_str(run_id) {
+            response.headers_mut().insert(RUN_HEADER, value);
+        }
+    }
     response
 }
+
+/// Response header naming the run a report belongs to, for `?since=`.
+pub const RUN_HEADER: &str = "X-Recon-Run";
 
 /// Response header naming whether the report came from the refresh cache.
 pub const CACHE_STATE_HEADER: &str = "X-Recon-Cache";

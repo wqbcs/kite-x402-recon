@@ -186,6 +186,14 @@ pub struct Report {
     /// changed when the configuration did.
     pub receiver: String,
     pub generated_at: String,
+    /// Identifier of the run this report belongs to, when a server produced it.
+    ///
+    /// `serve` assigns one per reconciled window so a client can hold on to it
+    /// and later ask `GET /api/v1/changes?since=<run_id>`. The CLI leaves it
+    /// unset: a one-shot `scan` has no successor to compare against, and an id
+    /// that only means something inside one process should not look durable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
     pub window_minutes: u64,
     /// Tip the verdicts were taken at. When `anchored` is set this is the
     /// requested past block, not the current tip.

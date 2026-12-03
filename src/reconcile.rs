@@ -272,6 +272,7 @@ impl Reconciler {
             chain_id: self.chain.chain_id(),
             receiver: self.receiver.clone(),
             generated_at: format_unix(now),
+            run_id: None,
             window_minutes: self.window_minutes,
             chain_tip: tip,
             anchored: self.anchor_tip.is_some(),
