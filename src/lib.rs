@@ -9,6 +9,7 @@ pub mod capture;
 pub mod chain;
 pub mod changes;
 pub mod config;
+pub mod doctor;
 pub mod error;
 pub mod ledger;
 pub mod lookup;

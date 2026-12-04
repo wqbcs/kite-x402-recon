@@ -107,6 +107,15 @@ enum Command {
         #[arg(long)]
         watch: bool,
     },
+    /// Check that this install can audit, and name the fix for what cannot.
+    ///
+    /// Reads the chain, the token metadata, the ledger and the listen address
+    /// once; never writes. Exit 0 = healthy, 1 = warnings only, 2 = a check
+    /// failed, so a report produced from this config cannot be trusted yet.
+    Doctor {
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -238,6 +247,7 @@ async fn run(cli: Cli) -> ExitCode {
             .await
         }
         Command::Serve { bind, watch } => serve(&config, chain, bind, watch).await,
+        Command::Doctor { format } => doctor(&config, chain, format).await,
         Command::Inspect {
             transaction,
             format,
@@ -758,6 +768,74 @@ fn inspect_code(outcome: model::Outcome) -> u8 {
         model::Outcome::Mismatched | model::Outcome::Failed => 1,
         model::Outcome::Pending | model::Outcome::Unknown => 2,
     }
+}
+
+/// `recon doctor`: the first command to run on a new install, and the one to run
+/// when a report looks wrong. Each finding names the fix; nothing is repaired
+/// automatically, because the whole point of a read-only auditor is that it does
+/// not change what it observes.
+async fn doctor(
+    config: &Config,
+    chain: std::sync::Arc<dyn ChainClient + Send + Sync>,
+    format: OutputFormat,
+) -> ExitCode {
+    if matches!(format, OutputFormat::Csv | OutputFormat::Markdown) {
+        tracing::error!("doctor prints text or json; --format csv/markdown describe a scan window");
+        return ExitCode::from(78);
+    }
+    let mut report = kite_x402_recon::doctor::DoctorReport::new(config);
+    report.push(kite_x402_recon::doctor::config_check(config));
+    for check in kite_x402_recon::doctor::chain_checks(config, chain.as_ref()).await {
+        report.push(check);
+    }
+
+    // A ledger that cannot even be built is a finding, not a reason to exit: the
+    // operator asked "what is wrong", and the answer is this line.
+    let bind = kite_x402_recon::doctor::probe_bind(&config.server.bind);
+    let (ledger_desc, records) = match ledger_from_config(config) {
+        Ok(ledger) => {
+            let desc = ledger.describe();
+            match ledger.fetch().await {
+                Ok(records) => (Some(desc), Ok(records)),
+                Err(e) => (Some(desc), Err(e)),
+            }
+        }
+        Err(e) => (None, Err(e)),
+    };
+    for check in kite_x402_recon::doctor::local_checks(
+        config,
+        ledger_desc.as_deref(),
+        &records,
+        config.api_token().is_some(),
+        &bind,
+    ) {
+        report.push(check);
+    }
+
+    let rendered = match format {
+        OutputFormat::Json => match report.to_json() {
+            Ok(text) => text,
+            Err(e) => {
+                tracing::error!("cannot serialise doctor report: {e}");
+                return ExitCode::from(70);
+            }
+        },
+        _ => report.to_text(),
+    };
+    if let Err(e) = write_stdout(&format!("{}\n", rendered.trim_end_matches('\n'))) {
+        tracing::error!("cannot write to stdout: {e}");
+        return ExitCode::from(74);
+    }
+    let code = report.exit_code();
+    tracing::info!(
+        ok = report.count(kite_x402_recon::doctor::Status::Ok),
+        warn = report.count(kite_x402_recon::doctor::Status::Warn),
+        fail = report.count(kite_x402_recon::doctor::Status::Fail),
+        skip = report.count(kite_x402_recon::doctor::Status::Skip),
+        exit_code = code,
+        "doctor finished"
+    );
+    ExitCode::from(code)
 }
 
 async fn serve(

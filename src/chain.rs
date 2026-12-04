@@ -49,6 +49,15 @@ pub struct TransferQuery {
 /// client used in tests and demos.
 pub trait ChainClient {
     fn chain_id(&self) -> u64;
+    /// Chain id the endpoint *itself* reports (`eth_chainId`), as opposed to the
+    /// one this process was configured with. `recon doctor` compares the two: an
+    /// RPC pointed at the wrong chain judges every settlement against a ledger of
+    /// another network. Fixture clients answer with their own id — a recorded
+    /// fixture cannot disagree with the chain it was recorded from.
+    fn remote_chain_id<'a>(&'a self) -> BoxFuture<'a, Result<u64>> {
+        let configured = self.chain_id();
+        Box::pin(async move { Ok(configured) })
+    }
     fn tip<'a>(&'a self) -> BoxFuture<'a, Result<u64>>;
     fn receipt<'a>(&'a self, tx_hash: &'a str) -> BoxFuture<'a, Result<Option<Receipt>>>;
     fn find_transfers<'a>(&'a self, query: TransferQuery) -> BoxFuture<'a, Result<Vec<Transfer>>>;
@@ -132,6 +141,18 @@ impl RpcClient {
 impl ChainClient for RpcClient {
     fn chain_id(&self) -> u64 {
         self.chain_id
+    }
+
+    fn remote_chain_id<'a>(&'a self) -> BoxFuture<'a, Result<u64>> {
+        Box::pin(async move {
+            let hex = self
+                .call("eth_chainId", json!([]))
+                .await?
+                .as_str()
+                .ok_or_else(|| ReconError::Chain("eth_chainId returned a non-string".into()))?
+                .to_string();
+            parse_hex_u64(&hex)
+        })
     }
 
     fn tip<'a>(&'a self) -> BoxFuture<'a, Result<u64>> {

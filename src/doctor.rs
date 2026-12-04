@@ -1,0 +1,661 @@
+//! `recon doctor`: answer one question before the first audit — *can this install
+//! actually judge a settlement, and if not, what exactly is wrong?*
+//!
+//! Every failure this project has produced in the field was a configuration
+//! mismatch that read like a money problem: an RPC on another chain turned paid
+//! invoices into `pending`, a token with different decimals turned a correct
+//! receipt into `mismatched`, a ledger path with the wrong shape turned a whole
+//! batch into orphans. The reconciler is right to report those as it does — it
+//! only has the ledger and the chain — but an operator needs the diagnosis in one
+//! command, with the fix named, instead of inferring it from a report tail.
+//!
+//! The checks are deliberately shallow and read-only: no writes, no repairs, no
+//! retries. Each one either proves a fact (RPC serves the configured chain id,
+//! the token reports the configured decimals) or states plainly that it could not
+//! be established. A check that cannot run is `skip`, never a silent `ok`.
+
+use std::fmt::Write as _;
+use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
+use std::time::Instant;
+
+use serde::Serialize;
+
+use crate::chain::ChainClient;
+use crate::config::{ChainMode, Config};
+use crate::lookup;
+use crate::model::LedgerRecord;
+
+/// Outcome of one check. `Skip` is ranked with `Ok`: a check that could not run
+/// has no vote on the exit code, but it is never rendered as a pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Ok,
+    Warn,
+    Fail,
+    Skip,
+}
+
+impl Status {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Warn => "warn",
+            Self::Fail => "fail",
+            Self::Skip => "skip",
+        }
+    }
+}
+
+/// One named check and what it found.
+#[derive(Debug, Clone, Serialize)]
+pub struct Check {
+    /// Stable identifier, also the machine-readable key in `--format json`.
+    pub name: &'static str,
+    pub status: Status,
+    pub detail: String,
+    /// The next action, written as something an operator can type. Present for
+    /// every `warn` and `fail`; absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+}
+
+impl Check {
+    pub fn new(name: &'static str, status: Status, detail: impl Into<String>) -> Self {
+        Self {
+            name,
+            status,
+            detail: detail.into(),
+            fix: None,
+        }
+    }
+
+    pub fn with_fix(mut self, fix: impl Into<String>) -> Self {
+        self.fix = Some(fix.into());
+        self
+    }
+
+    pub fn ok(name: &'static str, detail: impl Into<String>) -> Self {
+        Self::new(name, Status::Ok, detail)
+    }
+
+    pub fn warn(name: &'static str, detail: impl Into<String>, fix: impl Into<String>) -> Self {
+        Self::new(name, Status::Warn, detail).with_fix(fix)
+    }
+
+    pub fn fail(name: &'static str, detail: impl Into<String>, fix: impl Into<String>) -> Self {
+        Self::new(name, Status::Fail, detail).with_fix(fix)
+    }
+
+    pub fn skip(name: &'static str, detail: impl Into<String>) -> Self {
+        Self::new(name, Status::Skip, detail)
+    }
+}
+
+/// Everything doctor learned, in the order it was checked.
+#[derive(Debug, Clone, Serialize)]
+pub struct DoctorReport {
+    pub mode: String,
+    pub chain_id: u64,
+    pub checks: Vec<Check>,
+}
+
+impl DoctorReport {
+    pub fn new(config: &Config) -> Self {
+        Self {
+            mode: crate::mode_label(config),
+            chain_id: config.chain.chain_id,
+            checks: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, check: Check) {
+        self.checks.push(check);
+    }
+
+    pub fn count(&self, status: Status) -> usize {
+        self.checks.iter().filter(|c| c.status == status).count()
+    }
+
+    /// `0` = nothing to fix, `1` = advisory warnings only, `2` = a check failed
+    /// and a report produced from this configuration cannot be trusted yet.
+    ///
+    /// The split matters for CI: `1` is the "alerts are off, that is allowed"
+    /// case an operator may keep, while `2` is "your chain id is wrong" and must
+    /// block. A `skip` never votes — silence is not a pass.
+    pub fn exit_code(&self) -> u8 {
+        if self.count(Status::Fail) > 0 {
+            2
+        } else if self.count(Status::Warn) > 0 {
+            1
+        } else {
+            0
+        }
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "recon doctor: mode={} chain_id={} checks={}",
+            self.mode,
+            self.chain_id,
+            self.checks.len()
+        );
+        // Name column is fixed so the output can be diffed between runs and
+        // `grep '^\[fail\]'`-ed without a parser.
+        for check in &self.checks {
+            let _ = writeln!(
+                out,
+                "[{:<4}] {:<10} {}",
+                check.status.label(),
+                check.name,
+                check.detail
+            );
+            if let Some(fix) = &check.fix {
+                let _ = writeln!(out, "       fix: {fix}");
+            }
+        }
+        let _ = writeln!(
+            out,
+            "summary: {} ok, {} warn, {} fail, {} skip (exit {})",
+            self.count(Status::Ok),
+            self.count(Status::Warn),
+            self.count(Status::Fail),
+            self.count(Status::Skip),
+            self.exit_code()
+        );
+        out
+    }
+
+    /// Machine-readable form for a CI gate: `exit_code` and the per-status
+    /// counts are repeated inside the document so a script never has to
+    /// recompute what the process already decided.
+    pub fn to_json(&self) -> crate::error::Result<String> {
+        let body = serde_json::json!({
+            "mode": self.mode,
+            "chain_id": self.chain_id,
+            "exit_code": self.exit_code(),
+            "summary": {
+                "ok": self.count(Status::Ok),
+                "warn": self.count(Status::Warn),
+                "fail": self.count(Status::Fail),
+                "skip": self.count(Status::Skip),
+            },
+            "checks": self.checks,
+        });
+        Ok(serde_json::to_string_pretty(&body)?)
+    }
+}
+
+/// Result of trying to claim the configured listen address. "Already in use" is
+/// not an error: the healthy case is doctor running next to the live service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindProbe {
+    Free(SocketAddr),
+    InUse(SocketAddr),
+    Unusable(String),
+}
+
+pub fn probe_bind(bind: &str) -> BindProbe {
+    let resolved = match bind.to_socket_addrs() {
+        Ok(mut addrs) => match addrs.next() {
+            Some(addr) => addr,
+            None => return BindProbe::Unusable(format!("{bind:?} resolved to no address")),
+        },
+        Err(e) => return BindProbe::Unusable(format!("{bind:?} does not resolve: {e}")),
+    };
+    match TcpListener::bind(resolved) {
+        Ok(listener) => {
+            drop(listener);
+            BindProbe::Free(resolved)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => BindProbe::InUse(resolved),
+        Err(e) => BindProbe::Unusable(format!("cannot bind {resolved}: {e}")),
+    }
+}
+
+/// Checks that need only the config file, the parsed ledger and the process
+/// environment. Kept synchronous so they can be unit-tested without a runtime.
+///
+/// The caller puts [`config_check`] first and the chain checks between it and
+/// these, so the output reads in the order an operator debugs: what am I
+/// configured as, does the chain agree, does the ledger parse, can I serve.
+pub fn local_checks(
+    config: &Config,
+    ledger_desc: Option<&str>,
+    records: &crate::error::Result<Vec<LedgerRecord>>,
+    api_token_present: bool,
+    bind: &BindProbe,
+) -> Vec<Check> {
+    vec![
+        ledger_check(config, ledger_desc, records),
+        bind_check(bind),
+        auth_check(config, api_token_present, bind),
+        alert_check(config),
+    ]
+}
+
+pub fn config_check(config: &Config) -> Check {
+    let ledger = match &config.ledger.kind {
+        crate::config::LedgerKind::Http => config.ledger.url.clone(),
+        _ => config.ledger.path.clone(),
+    };
+    Check::ok(
+        "config",
+        format!(
+            "chain {} ({}) · ledger {} · receiver {} · window {}m",
+            config.chain.chain_id,
+            match config.chain.mode {
+                ChainMode::Live => "live",
+                ChainMode::Mock => "mock",
+            },
+            ledger,
+            config.reconcile.receiver,
+            config.reconcile.window_minutes
+        ),
+    )
+}
+
+fn ledger_check(
+    config: &Config,
+    desc: Option<&str>,
+    records: &crate::error::Result<Vec<LedgerRecord>>,
+) -> Check {
+    let where_ = desc.unwrap_or(config.ledger.path.as_str());
+    match records {
+        Err(e) => Check::fail(
+            "ledger",
+            format!("cannot read {where_}: {e}"),
+            "fix ledger.path/ledger.url (or run `recon capture` to rebuild a ledger from the chain)",
+        ),
+        Ok(records) if records.is_empty() => Check::warn(
+            "ledger",
+            format!("{where_} parsed but holds 0 records"),
+            "point ledger.path at the gateway's JSONL export; an empty ledger makes every chain transfer look like an orphan",
+        ),
+        Ok(records) => {
+            let duplicates = duplicate_claims(records);
+            if duplicates > 0 {
+                Check::warn(
+                    "ledger",
+                    format!(
+                        "{where_} holds {} records, {duplicates} transaction(s) claimed more than once",
+                        records.len()
+                    ),
+                    "the duplicate claimants are reported as `unknown`; keep one record per settlement to make the ledger authoritative",
+                )
+            } else {
+                Check::ok(
+                    "ledger",
+                    format!("{where_} holds {} records", records.len()),
+                )
+            }
+        }
+    }
+}
+
+fn duplicate_claims(records: &[LedgerRecord]) -> usize {
+    let mut seen: Vec<(String, usize)> = Vec::new();
+    for record in records {
+        let Some(hash) = record
+            .tx_hash
+            .as_deref()
+            .and_then(lookup::normalize_transaction)
+        else {
+            continue;
+        };
+        match seen.iter_mut().find(|(candidate, _)| *candidate == hash) {
+            Some((_, count)) => *count += 1,
+            None => seen.push((hash, 1)),
+        }
+    }
+    seen.iter().filter(|(_, count)| *count > 1).count()
+}
+
+fn bind_check(bind: &BindProbe) -> Check {
+    match bind {
+        BindProbe::Free(addr) => Check::ok("server.bind", format!("{addr} is free to bind")),
+        BindProbe::InUse(addr) => Check::warn(
+            "server.bind",
+            format!("{addr} is already in use"),
+            "expected when doctor runs beside the live service; otherwise `serve --bind <addr>`",
+        ),
+        BindProbe::Unusable(e) => Check::fail(
+            "server.bind",
+            e.clone(),
+            "set server.bind to an `ip:port` this host owns, e.g. 127.0.0.1:8081",
+        ),
+    }
+}
+
+fn auth_check(config: &Config, token_present: bool, bind: &BindProbe) -> Check {
+    // A loopback bind without a token is the documented local mode, so it is not
+    // a finding; anything reachable from off-host is.
+    let loopback =
+        matches!(bind, BindProbe::Free(addr) | BindProbe::InUse(addr) if addr.ip().is_loopback());
+    let env = config.server.api_token_env.as_str();
+    if token_present {
+        return Check::ok("auth", format!("API token is set in ${env}"));
+    }
+    if loopback {
+        return Check::ok(
+            "auth",
+            format!("no token in ${env}; loopback bind, unauthenticated by design"),
+        );
+    }
+    Check::warn(
+        "auth",
+        format!(
+            "no token in ${env} while {} is not loopback",
+            config.server.bind
+        ),
+        "export the token variable (the value never goes in the config file) or bind loopback and put a proxy in front",
+    )
+}
+
+fn alert_check(config: &Config) -> Check {
+    if config.server.webhook_url.is_empty() {
+        return if config.server.watch {
+            Check::warn(
+                "alerts",
+                "server.watch is on but server.webhook_url is empty: flips are reconciled but never pushed",
+                "set server.webhook_url (https for a remote receiver) or read /api/v1/changes?since= yourself",
+            )
+        } else {
+            Check::ok(
+                "alerts",
+                "push alerts disabled; flips are visible on /api/v1/changes?since=",
+            )
+        };
+    }
+    Check::ok(
+        "alerts",
+        format!(
+            "flip alerts POST to {} ({} attempts, {}s each)",
+            config.server.webhook_url,
+            config.server.webhook_max_attempts,
+            config.server.webhook_timeout_seconds
+        ),
+    )
+}
+
+/// Checks that read the chain. A mock install still runs them: a fixture carries
+/// its own tip and token, and a fixture that disagrees with the config is the
+/// same class of bug as a live RPC that does.
+pub async fn chain_checks(config: &Config, chain: &(dyn ChainClient + Send + Sync)) -> Vec<Check> {
+    let mut checks = Vec::new();
+
+    if config.chain.mode == ChainMode::Mock {
+        checks.push(Check::skip(
+            "chain.id",
+            format!(
+                "mock fixture; nothing to compare with chain.chain_id {}",
+                config.chain.chain_id
+            ),
+        ));
+    } else {
+        checks.push(match chain.remote_chain_id().await {
+            Ok(remote) if remote == config.chain.chain_id => Check::ok(
+                "chain.id",
+                format!("RPC reports chain {remote}, matching chain.chain_id"),
+            ),
+            Ok(remote) => Check::fail(
+                "chain.id",
+                format!(
+                    "RPC serves chain {remote} but chain.chain_id is {}",
+                    config.chain.chain_id
+                ),
+                format!(
+                    "point chain.rpc_url at a chain {} endpoint, or set chain.chain_id = {remote} — until then every verdict is judged on the wrong chain",
+                    config.chain.chain_id
+                ),
+            ),
+            Err(e) => Check::fail(
+                "chain.id",
+                format!("eth_chainId failed: {e}"),
+                "check chain.rpc_url and network reachability; `recon probe` shows the same error",
+            ),
+        });
+    }
+
+    let started = Instant::now();
+    checks.push(match chain.tip().await {
+        Ok(tip) => Check::ok(
+            "chain.tip",
+            format!("block {tip} in {} ms", started.elapsed().as_millis()),
+        ),
+        Err(e) => Check::fail(
+            "chain.tip",
+            format!("eth_blockNumber failed: {e}"),
+            "the audit cannot start without a tip: check chain.rpc_url, chain.timeout_ms and the provider's rate limit",
+        ),
+    });
+
+    checks.push(match chain.token_decimals().await {
+        Ok(decimals) if decimals == config.chain.token_decimals => Check::ok(
+            "token",
+            format!("{} reports {decimals} decimals, matching config", config.chain.token_address),
+        ),
+        Ok(decimals) => Check::fail(
+            "token",
+            format!(
+                "{} reports {decimals} decimals but chain.token_decimals is {}",
+                config.chain.token_address, config.chain.token_decimals
+            ),
+            format!(
+                "set chain.token_decimals = {decimals}; with the wrong scale every amount compares against a different number"
+            ),
+        ),
+        Err(e) => Check::fail(
+            "token",
+            format!("decimals() call failed on {}: {e}", config.chain.token_address),
+            "verify chain.token_address against the chain's token list; a wrong address reads as a contract without the ERC-20 methods",
+        ),
+    });
+
+    // Symbol is the human confirmation that the address is the token the operator
+    // thinks it is; it orders nothing, so a failure here is a note, not a blocker.
+    let symbol = chain.token_symbol().await;
+    checks.push(match symbol {
+        Ok(symbol) => Check::ok("token.symbol", format!("token reports symbol {symbol}")),
+        Err(e) => Check::warn(
+            "token.symbol",
+            format!("symbol() call failed: {e}"),
+            "informational only; decimals() decided the `token` check",
+        ),
+    });
+
+    checks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::LedgerRecord;
+
+    fn config() -> Config {
+        let mut config = Config::default();
+        config.reconcile.receiver = "0x00000000000000000000000000000000000000aa".into();
+        config.chain.token_address = "0x00000000000000000000000000000000000000bb".into();
+        config
+    }
+
+    fn record(id: &str, tx: Option<&str>) -> LedgerRecord {
+        LedgerRecord {
+            id: id.into(),
+            pay_to: "0x00000000000000000000000000000000000000aa".into(),
+            payer: None,
+            amount_atomic: "10000".into(),
+            observed_at: "2026-12-04T00:00:00Z".into(),
+            tx_hash: tx.map(str::to_owned),
+            network: None,
+        }
+    }
+
+    #[test]
+    fn a_healthy_install_exits_zero() {
+        let config = config();
+        let checks = local_checks(
+            &config,
+            Some("fixtures/ledger.jsonl"),
+            &Ok(vec![record("a", None)]),
+            true,
+            &BindProbe::Free(
+                "127.0.0.1:8081"
+                    .parse()
+                    .unwrap_or_else(|e| panic!("ip:port literal: {e}")),
+            ),
+        );
+        let mut report = DoctorReport::new(&config);
+        report.push(config_check(&config));
+        for check in checks {
+            report.push(check);
+        }
+        assert_eq!(report.count(Status::Fail), 0);
+        assert_eq!(report.count(Status::Warn), 0);
+        assert_eq!(report.exit_code(), 0);
+    }
+
+    #[test]
+    fn warnings_alone_exit_one_and_failures_exit_two() {
+        let mut report = DoctorReport::new(&config());
+        report.push(Check::ok("config", "fine"));
+        report.push(Check::skip("chain.id", "mock"));
+        assert_eq!(report.exit_code(), 0, "a skip must not vote");
+        report.push(Check::warn(
+            "alerts",
+            "no webhook",
+            "set server.webhook_url",
+        ));
+        assert_eq!(report.exit_code(), 1);
+        report.push(Check::fail("chain.id", "wrong chain", "fix it"));
+        assert_eq!(report.exit_code(), 2);
+    }
+
+    #[test]
+    fn every_finding_carries_a_fix_and_a_skip_never_does() {
+        let mut report = DoctorReport::new(&config());
+        report.push(Check::warn(
+            "alerts",
+            "no webhook",
+            "set server.webhook_url",
+        ));
+        report.push(Check::fail("ledger", "unreadable", "fix ledger.path"));
+        report.push(Check::skip("chain.id", "mock fixture"));
+        report.push(Check::ok("config", "fine"));
+        for check in &report.checks {
+            match check.status {
+                Status::Warn | Status::Fail => {
+                    assert!(check.fix.is_some(), "{} has no fix", check.name)
+                }
+                Status::Ok | Status::Skip => {
+                    assert!(check.fix.is_none(), "{} invented a fix", check.name)
+                }
+            }
+        }
+        let text = report.to_text();
+        assert!(text.contains("[warn] alerts"), "{text}");
+        assert!(text.contains("       fix: fix ledger.path"), "{text}");
+        assert!(
+            text.contains("summary: 1 ok, 1 warn, 1 fail, 1 skip (exit 2)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn watching_without_a_webhook_is_a_warning_not_a_pass() {
+        let mut config = config();
+        config.server.watch = true;
+        assert_eq!(alert_check(&config).status, Status::Warn);
+        config.server.watch = false;
+        assert_eq!(alert_check(&config).status, Status::Ok);
+        config.server.webhook_url = "https://hooks.example.com/recon".into();
+        assert_eq!(alert_check(&config).status, Status::Ok);
+        assert!(alert_check(&config).detail.contains("hooks.example.com"));
+    }
+
+    #[test]
+    fn an_unauthenticated_non_loopback_bind_is_called_out() {
+        let config = config();
+        let lan: BindProbe = BindProbe::InUse(
+            "0.0.0.0:8081"
+                .parse()
+                .unwrap_or_else(|e| panic!("ip:port literal: {e}")),
+        );
+        assert_eq!(auth_check(&config, false, &lan).status, Status::Warn);
+        let loopback: BindProbe = BindProbe::InUse(
+            "127.0.0.1:8081"
+                .parse()
+                .unwrap_or_else(|e| panic!("ip:port literal: {e}")),
+        );
+        assert_eq!(auth_check(&config, false, &loopback).status, Status::Ok);
+        assert_eq!(auth_check(&config, true, &lan).status, Status::Ok);
+    }
+
+    #[test]
+    fn an_empty_ledger_is_a_warning_and_an_unreadable_one_a_failure() {
+        let config = config();
+        let empty = ledger_check(&config, Some("ledger.jsonl"), &Ok(Vec::new()));
+        assert_eq!(empty.status, Status::Warn);
+        assert!(empty.detail.contains("0 records"));
+        let broken = ledger_check(
+            &config,
+            None,
+            &Err(crate::error::ReconError::Ledger("boom".into())),
+        );
+        assert_eq!(broken.status, Status::Fail);
+    }
+
+    #[test]
+    fn duplicate_claims_are_counted_once_per_transaction() {
+        let upper = format!("0x{}", "A".repeat(64));
+        let lower = format!("0x{}", "a".repeat(64));
+        let other = format!("0x{}", "c".repeat(64));
+        let records = vec![
+            record("a", Some(&upper)),
+            record("b", Some(&lower)),
+            record("c", Some(&other)),
+            record("d", None),
+            record("e", None),
+        ];
+        assert_eq!(
+            duplicate_claims(&records),
+            1,
+            "case-folded, and records without a hash never collide"
+        );
+        let check = ledger_check(&config(), None, &Ok(records));
+        assert_eq!(check.status, Status::Warn);
+        assert!(
+            check
+                .detail
+                .contains("1 transaction(s) claimed more than once"),
+            "{}",
+            check.detail
+        );
+    }
+
+    #[test]
+    fn binding_a_port_that_is_taken_is_reported_as_in_use() {
+        let listener =
+            TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("ephemeral port: {e}"));
+        let taken = listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("bound address: {e}"))
+            .to_string();
+        assert_eq!(
+            probe_bind(&taken),
+            BindProbe::InUse(
+                taken
+                    .parse()
+                    .unwrap_or_else(|e| panic!("ip:port literal: {e}"))
+            )
+        );
+        drop(listener);
+        assert!(matches!(probe_bind("127.0.0.1:0"), BindProbe::Free(_)));
+        assert!(matches!(
+            probe_bind("not a bind address"),
+            BindProbe::Unusable(_)
+        ));
+    }
+}
