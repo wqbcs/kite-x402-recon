@@ -825,7 +825,53 @@ backoff function and the failure counters are tested), and that a run in flight 
 SIGTERM on Linux — on this host the process was stopped with `Stop-Process`, so the graceful path is
 covered by reading the code and by the integration test, not by this log.
 
-## Boundaries stated up front
+## Doctor: a wrong chain is a configuration bug, not a money verdict (2026-12-04)
+
+Two runs of the same example config against the real testnet RPC. The only difference is
+`RECON_CHAIN_ID`: first the truthful one, then `2366` (the mainnet id) while the endpoint still
+serves testnet.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Tests | `cargo test --locked --all-targets` | 158 passed (93 unit, 6 capture CLI, 5 doctor CLI, 9 scan CLI, 13 inspect CLI, 32 HTTP), 0 failed |
+| Lints | `cargo clippy --locked --all-targets -- -D warnings` | clean |
+| Format | `cargo fmt --all -- --check` | clean |
+| Docs | `cargo doc --no-deps --locked` | no warnings |
+
+Truthful config (`RECON_CHAIN_MODE=live`, real token `0x0fF5…7e63`, `RECON_TOKEN_DECIMALS=18`):
+
+```
+recon doctor: mode=live chain_id=2368 checks=9
+[ok  ] config     chain 2368 (live) · ledger fixtures/ledger.jsonl · receiver 0x2222… · window 60m
+[ok  ] chain.id   RPC reports chain 2368, matching chain.chain_id
+[ok  ] chain.tip  block 22045677 in 300 ms
+[ok  ] token      0x0fF5393387ad2f9f691FD6Fd28e07E3969e27e63 reports 18 decimals, matching config
+[ok  ] token.symbol token reports symbol USDT
+[ok  ] ledger     file:fixtures/ledger.jsonl holds 7 records
+[ok  ] server.bind 127.0.0.1:8081 is free to bind
+[ok  ] auth       no token in $RECON_API_TOKEN; loopback bind, unauthenticated by design
+[ok  ] alerts     push alerts disabled; flips are visible on /api/v1/changes?since=
+summary: 9 ok, 0 warn, 0 fail, 0 skip (exit 0)
+```
+
+Same command with `RECON_CHAIN_ID=2366` — the failure the check exists for:
+
+```
+[fail] chain.id   RPC serves chain 2368 but chain.chain_id is 2366
+       fix: point chain.rpc_url at a chain 2366 endpoint, or set chain.chain_id = 2368 — until then every verdict is judged on the wrong chain
+summary: 8 ok, 0 warn, 1 fail, 0 skip (exit 2)
+```
+
+What the pair proves: `eth_chainId` is really read (not echoed from the config — the two runs differ
+only in the config), the fix names both sides of the mismatch, and a wrong chain blocks with exit `2`
+while every other check still reports, so an operator sees one problem instead of a truncated list.
+
+What it does **not** prove: that the checks catch a *silently* wrong token (a valid ERC-20 that is not
+the settlement token) — `decimals` and `symbol` narrow it down, but only the operator's own contract
+list settles that; and the port probe only reports what this host can bind, not what a container
+network maps.
+
+
 
 - Fixtures are synthetic; no recorded mainnet/testnet settlement data ships with the repo.
 - No write path, no key handling, no UI, no settlement retry.

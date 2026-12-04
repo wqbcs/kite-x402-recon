@@ -37,7 +37,7 @@
 
 ```
 src/
-  main.rs        CLI (clap): probe / inspect / scan / capture / serve, logging to stderr
+  main.rs        CLI (clap): probe / doctor / inspect / scan / capture / serve, logging to stderr
   lib.rs         module wiring + config → (chain, ledger, reconciler) builders
   model.rs       domain types + parsing helpers
   error.rs       ReconError taxonomy (no panics on untrusted input)
@@ -49,6 +49,8 @@ src/
                  (kite-x402-hono SettlementReceipt export), HttpLedger, MemoryLedger
   reconcile.rs   Reconciler: per-record judgement, duplicate-claim detection, orphan detection
   lookup.rs      one-transaction lookup shared by `recon inspect` and the HTTP record endpoint
+  doctor.rs      pre-flight checks: chain id, tip, token decimals, ledger, bind, auth, alerts
+                 (`Check`/`Status` ladder; read-only, names a fix per finding)
   changes.rs     run history + report diff behind `/api/v1/changes` (no hashing, no deps)
   metrics.rs     Prometheus registry, counters/gauges for `/metrics`
   report.rs      text / json / markdown rendering + exit codes
@@ -63,6 +65,7 @@ fixtures/
 tests/
   cli_scan.rs       black-box CLI runs against fixtures (JSON, strict exit codes)
   cli_capture.rs    black-box capture → scan round trip
+  cli_doctor.rs     black-box doctor: healthy = 0, warning = 1, broken ledger = 2
   http_api.rs       router tests: health, auth, report shape
 docs/
 ```
@@ -147,3 +150,4 @@ cargo run -- --config recon.example.toml scan --format markdown
 
 Windows note: the CLI writes reports to stdout via `write_all`, and logs to stderr, so
 `--format json` can be piped into `jq` safely.
+

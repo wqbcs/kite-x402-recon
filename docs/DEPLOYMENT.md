@@ -49,6 +49,20 @@ export RECON_LEDGER_TOKEN=…   # read by the ledger client, never logged
 export RECON_API_TOKEN=…      # bearer token for /api/v1/reconcile
 ```
 
+## First run: prove the install before trusting a report
+
+```bash
+recon --config /etc/recon/recon.toml doctor          # human output, one line per check
+recon --config /etc/recon/recon.toml doctor --format json | jq -e '.exit_code == 0'
+```
+
+`doctor` reads `eth_chainId`, one `eth_blockNumber`, the token's `decimals()`/`symbol()`, the ledger
+and the listen address, and prints the fix for anything off. Run it once per deployment and in CI —
+`0` healthy, `1` advisory warnings, `2` a check failed, which means a report from this config cannot
+be trusted yet. It is the fastest way to catch the three mistakes that otherwise look like money
+problems: an RPC on another chain (`chain.id`), a token with a different scale (`token`), and a
+ledger path with the wrong shape (`ledger`).
+
 ## Run as a service (systemd sketch)
 
 ```ini
@@ -272,6 +286,7 @@ What to know before switching this on:
 | one record `unknown`, reason "record reports chain…"/"token…" | the ledger entry names a different chain or token than `chain.chain_id`/`chain.token_address` | re-run against the network the ledger recorded, or re-export the ledger; no retry helps |
 | `eth_getLogs` range errors | provider cap below `search_lookback_blocks` | lower the window or use a provider with a larger range |
 | HTTP 502 on `/api/v1/reconcile` | ledger or RPC failed | read the `error` field; it names the failing step |
+| any "report looks wrong" report | configuration, chain or ledger | run `recon doctor` first: `chain.id` / `token` / `ledger` name the mismatch and the fix, and exit `2` says the config must change before a verdict means anything |
 
 ## Upgrade / rollback
 

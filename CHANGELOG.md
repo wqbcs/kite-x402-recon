@@ -7,6 +7,15 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `recon doctor`: one pass over the wire and the ledger that answers "can this install audit?" —
+  `eth_chainId` against `chain.chain_id`, `eth_blockNumber` round-trip, the token's `decimals()`
+  against `chain.token_decimals`, the ledger parse (record count, duplicate claims), the listen
+  address, the API token policy and the alert wiring. Every `warn`/`fail` names the fix. Exit `0`
+  healthy, `1` warnings only, `2` a check failed; a check that cannot run is `skip` and never votes.
+  `--format json` repeats `exit_code` and the per-status counts for a CI gate. The checks exist
+  because every field failure so far (wrong chain, wrong decimals, wrong ledger shape) surfaced as a
+  money verdict first. `ChainClient` gains `remote_chain_id` with a fixture-safe default, `RpcClient`
+  implements it with `eth_chainId`.
 - Scheduled reconciliation: `server.watch` (`RECON_WATCH`, or `serve --watch`) makes `serve`
   reconcile every `refresh_seconds` with no request behind it, which is what makes push alerts work
   in a deployment where nobody polls. The timer shares the single-flight lock and the refresh window

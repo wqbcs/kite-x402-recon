@@ -31,6 +31,7 @@ re-submitting settlements, no writing to a chain.
 | Command | Purpose |
 | --- | --- |
 | `recon probe` | Verify RPC reachability, chain id, tip, measured block time and token metadata (symbol/decimals). |
+| `recon doctor` | Check that this install can audit at all — RPC chain id vs config, token decimals, ledger parses, bind, auth, alerts — and name the fix for each finding (`text`, `json`). |
 | `recon scan` | Reconcile one ledger batch against the chain window; render `text`, `json`, `markdown` or `csv`. |
 | `recon inspect` | Judge one settlement — or a queue of them — by transaction hash, without a window pass (`text`, `json`, `markdown`). |
 | `recon capture` | Rebuild a ledger file from the token transfers a block range contains (recovery path). |
@@ -135,6 +136,7 @@ cargo build --release
 ```bash
 cp recon.example.toml recon.toml       # already points at fixtures
 cargo run -- --config recon.toml probe --json
+cargo run -- --config recon.toml doctor   # can this install audit? exit 0 = yes
 cargo run -- --config recon.toml scan --format text
 ```
 
@@ -143,7 +145,37 @@ The bundled fixtures intentionally contain one record of each outcome, so the su
 labelled in every output (`mode=mock`) and `scan` prints a note — a fixture run can never be
 mistaken for on-chain evidence.
 
+## Before the first audit: `recon doctor`
+
+Every misconfiguration this project has met reads like a money problem: an RPC on another chain
+turns paid invoices into `pending`, a token with different decimals turns a correct receipt into
+`mismatched`, a ledger path with the wrong shape turns a batch into orphans. `recon doctor` states
+the fact and the fix in one pass, without writing anything:
+
+```text
+$ RECON_CHAIN_MODE=live RECON_TOKEN_ADDRESS=0x0fF5393387ad2f9f691FD6Fd28e07E3969e27e63 \
+  RECON_TOKEN_DECIMALS=18 recon --config recon.example.toml doctor
+recon doctor: mode=live chain_id=2368 checks=9
+[ok  ] config     chain 2368 (live) · ledger fixtures/ledger.jsonl · receiver 0x2222…2222 · window 60m
+[ok  ] chain.id   RPC reports chain 2368, matching chain.chain_id
+[ok  ] chain.tip  block 22045677 in 300 ms
+[ok  ] token      0x0fF5…7e63 reports 18 decimals, matching config
+[ok  ] token.symbol token reports symbol USDT
+[ok  ] ledger     file:fixtures/ledger.jsonl holds 7 records
+[ok  ] server.bind 127.0.0.1:8081 is free to bind
+[ok  ] auth       no token in $RECON_API_TOKEN; loopback bind, unauthenticated by design
+[ok  ] alerts     push alerts disabled; flips are visible on /api/v1/changes?since=
+summary: 9 ok, 0 warn, 0 fail, 0 skip (exit 0)
+```
+
+Exit codes are a CI gate: `0` healthy, `1` warnings only (alerts off, a port already claimed by the
+service you are checking), `2` a check failed — a report from this configuration cannot be trusted
+yet. A check that could not run is `skip`, never a silent `ok`: a mock install reports
+`[skip] chain.id` because there is no RPC to disagree with. `--format json` repeats `exit_code` and
+the per-status counts so a pipeline never recomputes the verdict.
+
 ## Capture a ledger from the chain (recovery path)
+
 
 When the gateway's ledger is missing, the chain is the surviving witness. `recon capture` reads the
 token's `Transfer` logs over a block range and writes a normal ledger file:

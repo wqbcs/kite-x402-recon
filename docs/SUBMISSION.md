@@ -105,12 +105,13 @@ Evidence supplied for registration review:
 | 2026-12-03 | `c24c4f2` | `GET /api/v1/changes?since=<run_id>`: `flipped`/`appeared` events with both outcomes and the newer reason, `records_delta` instead of ambiguous disappearances, process-local run history (`server.change_history`, 404 naming the retained window), deterministic `event_id`; `run_id` in body and `X-Recon-Run` header; 127-test count |
 | 2026-12-03 | `e2c4e2d` | flip alerts: `server.webhook_url` pushes a run pair's flips (Slack/Discord-compatible `text` plus structured events), every `flipped` record and an `appeared` one only when it already reads mismatched/failed/unknown, detached from the response, bounded retries, once per pair, https-unless-loopback guard; `recon_alerts_total{result}` on `/metrics`; 138-test count |
 | 2026-12-04 | `27b6562` | `server.watch` / `serve --watch` / `RECON_WATCH`: reconcile every `refresh_seconds` with no request behind it, sharing the window and its single-flight lock with the request path (a tick always reconciles, polls are deduplicated), backoff `period × 2^n` capped at five minutes, cancelled through the graceful-shutdown signal with an in-flight run allowed to finish; `recon_scheduled_runs_total` / `recon_scheduled_failures_total`; 145-test count |
+| 2026-12-04 | `5c891bb` | `recon doctor`: one pass over `eth_chainId`, `eth_blockNumber`, the token's `decimals()`/`symbol()`, the ledger parse, the listen address, the token policy and the alert wiring; every warn/fail names the fix, `skip` never reads as a pass, exit 0/1/2 (healthy / warnings / a check failed) with `--format json` repeating `exit_code` for a CI gate; `ChainClient::remote_chain_id` with a fixture-safe default; 158-test count |
 
 ## 4. Test, build and lint results
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Tests | `cargo test --all-targets` | 145 passed (85 unit, 6 capture CLI, 9 scan CLI, 13 inspect CLI, 32 HTTP), 0 failed |
+| Tests | `cargo test --all-targets` | 158 passed (93 unit, 6 capture CLI, 5 doctor CLI, 9 scan CLI, 13 inspect CLI, 32 HTTP), 0 failed |
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
 | Format | `cargo fmt --all --check` | clean |
 | Docs | `cargo doc --no-deps` | no warnings |

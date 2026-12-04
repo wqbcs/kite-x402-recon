@@ -235,13 +235,49 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
 - Exit codes: `78` bad block range / receiver / missing token address, `69` RPC failure, `73`
   cannot write the file.
 
+## `recon doctor`
+
+```bash
+recon --config recon.toml doctor
+recon --config recon.toml doctor --format json   # for a CI gate
+```
+
+Runs every check once and prints one line per check, in the order an operator debugs: what am I
+configured as, does the chain agree, does the ledger parse, can I serve.
+
+| Check | Establishes | Fails when |
+| --- | --- | --- |
+| `config` | mode, chain id, ledger target, receiver, window — a header for the rest | never (an unreadable config exits `78` before any check) |
+| `chain.id` | `eth_chainId` equals `chain.chain_id` | the RPC serves another chain (every verdict would be judged on the wrong network); `skip` in mock mode, where there is no RPC to disagree |
+| `chain.tip` | `eth_blockNumber` answers, with the round-trip in ms | unreachable endpoint, wrong URL, rate limit |
+| `token` | `decimals()` equals `chain.token_decimals` | a different scale (amounts would compare against another number) or a contract without the ERC-20 methods |
+| `token.symbol` | the address is the token you think it is | never fatal: informational, the decimals check already decided |
+| `ledger` | the configured source parses; record count; duplicate claims | unreadable/absent ledger (`fail`); an empty one (`warn`) |
+| `server.bind` | the address resolves and can be claimed | unusable address (`fail`); already in use is `warn` — expected beside the live service |
+| `auth` | a token is configured when the bind is not loopback | never: a loopback bind without a token is the documented local mode (`ok`), a non-loopback one is a `warn` |
+| `alerts` | `webhook_url` is set when `server.watch` is on | never: `watch` without a webhook is a `warn`, because flips then surface only on `/api/v1/changes?since=` |
+
+Rules the output obeys:
+
+- Every `warn` and `fail` carries a `fix:` line with a command or a config field, never "check your
+  setup".
+- A check that cannot run is `[skip]`, never a silent pass; a skip does not vote on the exit code.
+- Exit codes: `0` healthy, `1` warnings only, `2` at least one check failed. `2` is the "do not trust
+  a report from this configuration yet" signal, and is what a pipeline should gate on. `78` for a
+  config that does not parse (before any check), `74` if stdout is closed.
+- `--format json` prints `{mode, chain_id, exit_code, summary{ok,warn,fail,skip}, checks[]}`; every
+  entry keeps `name`, `status`, `detail` and (when present) `fix`. `csv` and `markdown` describe a
+  scan window and are refused with `78`.
+- Nothing is written, repaired or retried. A read-only auditor that edits what it observes is no
+  longer evidence.
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | Clean: no class selected through `--fail-on` is present (pending is allowed unless asked for). |
-| 1 | At least one selected finding class is present: `differences` (`mismatched`/`failed`), `orphans` or `unknown`. |
-| 2 | `pending` is selected (`--strict` or `--fail-on pending`) and at least one record is still pending; for `inspect`, one of the asked records is `pending` or `unknown`. |
+| 1 | At least one selected finding class is present: `differences` (`mismatched`/`failed`), `orphans` or `unknown`; for `doctor`, warnings only (advisory, nothing failed). |
+| 2 | `pending` is selected (`--strict` or `--fail-on pending`) and at least one record is still pending; for `inspect`, one of the asked records is `pending` or `unknown`; for `doctor`, at least one check failed. |
 | 66 | `inspect`: the ledger does not carry one of the asked transactions (no input). |
 | 69 | Chain/RPC failure. |
 | 70 | Internal failure (serialisation, server crash). |
@@ -254,5 +290,8 @@ The default gate is `differences`, which is the documented `0/1/2` contract: a r
 orphans or unknown records exits `0` unless you ask it not to. Money differences always win over
 pending — a run with both exits `1`, because "wrong" is more serious than "not decided yet".
 
+For `doctor` the code is a health verdict rather than a finding gate: `1` means "read the warnings", `2` means "fix this before trusting a report".
+
 `scan` always finishes a full pass before exiting, so exit code `1` still comes with a complete
 report of every record.
+
