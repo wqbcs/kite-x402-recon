@@ -757,6 +757,14 @@ Setup: mock chain, file ledger in a temp dir, bind `127.0.0.1:18082`, `RECON_REF
 `RECON_WATCH` left `false` so the `--watch` flag is what turns it on, loopback receiver on
 `127.0.0.1:9099/hook`, `RUST_LOG=kite_x402_recon=debug` so each tick is timestamped.
 
+| Check | Command | Result |
+| --- | --- | --- |
+| Tests | `cargo test --locked` | 145 passed (85 unit, 6 capture CLI, 9 scan CLI, 13 inspect CLI, 32 HTTP), 0 failed |
+| Lints | `cargo clippy --locked --all-targets -- -D warnings` | clean |
+| Format | `cargo fmt --check` | clean |
+| Docs | `cargo doc --no-deps --locked` | no warnings |
+| CI | GitHub Actions `CI` on push `0338f79` | green (fmt+clippy+test on ubuntu-latest and windows-latest, rustdoc): <https://github.com/wqbcs/kite-x402-recon/actions/runs/47245073276> |
+
 ```
 baseline runs logged: 2
 ledger edited at 17:33:47.509; no poll has been made
