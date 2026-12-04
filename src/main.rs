@@ -102,6 +102,10 @@ enum Command {
         /// Override server.bind from the config file.
         #[arg(long)]
         bind: Option<String>,
+        /// Reconcile on server.refresh_seconds instead of only on request.
+        /// Same effect as `server.watch = true` or RECON_WATCH=true.
+        #[arg(long)]
+        watch: bool,
     },
 }
 
@@ -233,7 +237,7 @@ async fn run(cli: Cli) -> ExitCode {
             )
             .await
         }
-        Command::Serve { bind } => serve(&config, chain, bind).await,
+        Command::Serve { bind, watch } => serve(&config, chain, bind, watch).await,
         Command::Inspect {
             transaction,
             format,
@@ -760,6 +764,7 @@ async fn serve(
     config: &Config,
     chain: std::sync::Arc<dyn ChainClient + Send + Sync>,
     bind: Option<String>,
+    watch: bool,
 ) -> ExitCode {
     let ledger = match ledger_from_config(config) {
         Ok(ledger) => ledger,
@@ -819,11 +824,44 @@ async fn serve(
     if state.token.is_none() {
         tracing::warn!("api token is not set; mount this only on loopback or behind your own auth");
     }
+    // `--watch`, `server.watch` and RECON_WATCH are three ways to say the same
+    // thing; the flag wins because it is the one typed on this command line.
+    let watching = watch || config.server.watch;
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let scheduler = if watching {
+        let period = std::time::Duration::from_secs(state.refresh_seconds.max(1));
+        tracing::info!(
+            period_seconds = period.as_secs(),
+            "scheduled reconciliation enabled"
+        );
+        let watch_state = state.clone();
+        Some(tokio::spawn(kite_x402_recon::server::watch_loop(
+            watch_state,
+            period,
+            stop_rx,
+        )))
+    } else {
+        None
+    };
     tracing::info!(addr = %bind, mode = mode_label(config), "serving read-only API");
-    match axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown())
-        .await
-    {
+    let served = axum::serve(listener, router(state))
+        .with_graceful_shutdown(async move {
+            shutdown().await;
+            // The scheduler owns no listener, so it stops with the server rather
+            // than outliving it: signal first, then let the run in flight finish.
+            let _ = stop_tx.send(true);
+        })
+        .await;
+    if let Some(scheduler) = scheduler {
+        // A run already in flight holds the window lock and is allowed to finish;
+        // this await is what keeps the process from exiting under it.
+        if let Err(e) = scheduler.await {
+            tracing::error!("scheduler stopped unexpectedly: {e}");
+            return ExitCode::from(70);
+        }
+        tracing::info!("scheduler stopped");
+    }
+    match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!("server stopped: {e}");

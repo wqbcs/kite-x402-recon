@@ -1201,3 +1201,242 @@ fn a_dead_webhook_never_changes_the_answer() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
+
+// ---------------------------------------------------------------------------
+// P1-3: the server reconciles on its own clock, not only when polled.
+// ---------------------------------------------------------------------------
+
+fn scrape(metrics: &Metrics) -> String {
+    match metrics.render() {
+        Ok((text, _)) => text,
+        Err(e) => panic!("render: {e}"),
+    }
+}
+
+/// The value of one unlabelled counter, so a test asserts a number rather than
+/// a substring that would also match `10` when it expects `1`.
+fn counter(text: &str, name: &str) -> u64 {
+    text.lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or_else(|| panic!("{name} missing from scrape:\n{text}"))
+}
+
+#[test]
+fn polls_racing_inside_one_window_share_a_single_reconciliation() {
+    use kite_x402_recon::server::Trigger;
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => panic!("runtime: {e}"),
+    };
+    // A slow chain is what makes the two polls genuinely overlap: without the
+    // delay they would run to completion one after the other and the test would
+    // pass even with the lock removed.
+    let state = slow_state(
+        Some("s3cret"),
+        std::time::Duration::from_millis(150),
+        std::time::Duration::from_secs(5),
+    );
+    let first = state.clone();
+    let second = state.clone();
+    let both = runtime.block_on(async move {
+        tokio::join!(
+            tokio::spawn(async move { first.refresh(Trigger::Request).await }),
+            tokio::spawn(async move { second.refresh(Trigger::Request).await }),
+        )
+    });
+    for handle in [both.0, both.1] {
+        match handle {
+            Ok(Ok(_)) => {}
+            Ok(Err(failure)) => panic!("poll failed: {}", failure.message),
+            Err(e) => panic!("poll task: {e}"),
+        }
+    }
+    let text = scrape(&state.metrics);
+    assert_eq!(
+        counter(&text, "recon_reconcile_runs_total"),
+        1,
+        "two simultaneous polls must cost one reconciliation: {text}"
+    );
+    assert_eq!(counter(&text, "recon_cache_hits_total"), 1, "{text}");
+    assert_eq!(counter(&text, "recon_cache_misses_total"), 1, "{text}");
+    assert_eq!(
+        counter(&text, "recon_scheduled_runs_total"),
+        0,
+        "a request-driven run is not a scheduled one: {text}"
+    );
+}
+
+#[test]
+fn the_scheduler_reconciles_with_no_poller_at_all() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => panic!("runtime: {e}"),
+    };
+    let state = slow_state(
+        Some("s3cret"),
+        std::time::Duration::from_millis(0),
+        std::time::Duration::from_secs(5),
+    );
+    let metrics = Arc::clone(&state.metrics);
+    let period = std::time::Duration::from_millis(60);
+    // Nothing in this test ever calls the router: if the report lands, the timer
+    // produced it.
+    runtime.block_on(async move {
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let handle = tokio::spawn(kite_x402_recon::server::watch_loop(
+            state.clone(),
+            period,
+            stop_rx,
+        ));
+        // The first run is immediate; the second needs one period. Wait for the
+        // history to hold two runs rather than sleeping a fixed span.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while state.history.latest_id().await != Some("r2".to_string()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the scheduler never produced a second run"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let _ = stop_tx.send(true);
+        if let Err(e) = handle.await {
+            panic!("scheduler: {e}");
+        }
+    });
+    let text = scrape(&metrics);
+    let scheduled = counter(&text, "recon_scheduled_runs_total");
+    assert!(
+        scheduled >= 2,
+        "the timer's runs must be attributed to the schedule: {text}"
+    );
+    // Scheduled runs still feed the bare run counter, so an existing dashboard
+    // that only knows `recon_reconcile_runs_total` keeps working unchanged.
+    assert_eq!(
+        counter(&text, "recon_reconcile_runs_total"),
+        scheduled,
+        "every scheduled run must also reach the old counter: {text}"
+    );
+    assert_eq!(
+        counter(&text, "recon_cache_hits_total"),
+        0,
+        "a timer tick is not a client cache hit: {text}"
+    );
+}
+
+#[test]
+fn a_stopped_scheduler_exits_without_waiting_for_the_next_period() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => panic!("runtime: {e}"),
+    };
+    let state = slow_state(
+        None,
+        std::time::Duration::from_millis(0),
+        std::time::Duration::from_secs(5),
+    );
+    // A period far longer than the test: only the stop signal can end this loop,
+    // so returning quickly proves shutdown is not tied to a sleep.
+    let period = std::time::Duration::from_secs(3600);
+    let started = std::time::Instant::now();
+    runtime.block_on(async move {
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let handle = tokio::spawn(kite_x402_recon::server::watch_loop(
+            state.clone(),
+            period,
+            stop_rx,
+        ));
+        while state.history.latest_id().await.is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let _ = stop_tx.send(true);
+        if let Err(e) = handle.await {
+            panic!("scheduler: {e}");
+        }
+    });
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "stopping must not wait out the period: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_failing_schedule_is_counted_apart_from_a_failing_poll() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => panic!("runtime: {e}"),
+    };
+    // The chain never answers before the deadline, so every scheduled attempt
+    // fails and the loop backs off.
+    let state = slow_state(
+        Some("s3cret"),
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_millis(50),
+    );
+    let metrics = Arc::clone(&state.metrics);
+    let metrics_clone = Arc::clone(&metrics);
+    runtime.block_on(async move {
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let handle = tokio::spawn(kite_x402_recon::server::watch_loop(
+            state.clone(),
+            std::time::Duration::from_millis(20),
+            stop_rx,
+        ));
+        wait_for_scrape_async(&metrics_clone, |text| {
+            text.contains("recon_scheduled_failures_total 1")
+        })
+        .await;
+        let _ = stop_tx.send(true);
+        if let Err(e) = handle.await {
+            panic!("scheduler: {e}");
+        }
+    });
+    let text = scrape(&metrics);
+    assert_eq!(
+        counter(&text, "recon_scheduled_runs_total"),
+        0,
+        "a failed attempt is not a run: {text}"
+    );
+    assert!(
+        counter(&text, "recon_scheduled_failures_total") >= 1,
+        "the scheduled failure must be counted: {text}"
+    );
+    // The old counter still sees it, so a dashboard that predates the split
+    // keeps its failure rate.
+    assert!(
+        counter(&text, "recon_reconcile_failures_total") >= 1,
+        "the old failure counter must still see it: {text}"
+    );
+}
+
+async fn wait_for_scrape_async(metrics: &Metrics, done: impl Fn(&str) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let text = scrape(metrics);
+        if done(&text) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "condition never met: {text}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}

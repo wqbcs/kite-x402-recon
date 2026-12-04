@@ -70,6 +70,216 @@ struct CachedReport {
 #[derive(Debug, Clone, Default)]
 pub struct ReportCache(Arc<tokio::sync::Mutex<Option<CachedReport>>>);
 
+/// Why a report was produced. Both triggers share one single-flight lock, so a
+/// poll and a timer tick can never both pay for the same window; only the
+/// counters and the log line differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    /// A request to `/api/v1/reconcile`.
+    Request,
+    /// The `--watch` loop.
+    Schedule,
+}
+
+impl Trigger {
+    fn as_str(self) -> &'static str {
+        match self {
+            Trigger::Request => "request",
+            Trigger::Schedule => "schedule",
+        }
+    }
+
+    fn is_schedule(self) -> bool {
+        self == Trigger::Schedule
+    }
+}
+
+/// Why a report could not be produced. The HTTP handler maps a timeout to `504`
+/// and anything else to `502`; the scheduler only logs it and backs off.
+#[derive(Debug)]
+pub struct RefreshFailure {
+    /// The reconciliation outlived `server.request_timeout_seconds`.
+    pub timeout: bool,
+    pub message: String,
+}
+
+impl AppState {
+    /// The report for the current refresh window, reconciling at most once per
+    /// window.
+    ///
+    /// The lock is held across the reconciliation on purpose: that is what makes
+    /// a burst of polls (and a timer tick racing them) wait for one report
+    /// instead of queueing an RPC read each.
+    pub async fn refresh(
+        &self,
+        trigger: Trigger,
+    ) -> std::result::Result<(Report, CacheState), RefreshFailure> {
+        let now = now_unix();
+        let mut cached = self.cache.0.lock().await;
+        // Only a request is deduplicated against the window. A timer tick *is*
+        // the heartbeat the window exists for: letting it be swallowed by a fresh
+        // window would make the schedule drift (a tick landing a millisecond early
+        // skips a whole window), so it reconciles every time it wakes. A poll that
+        // lands just after a tick is then served from the window the tick wrote.
+        if !trigger.is_schedule() {
+            if let Some(hit) = cached
+                .as_ref()
+                .filter(|hit| now.saturating_sub(hit.stored_at_unix) < self.refresh_seconds as i64)
+            {
+                self.metrics.observe_cache_hit();
+                return Ok((hit.report.clone(), CacheState::Hit));
+            }
+            self.metrics.observe_cache_miss();
+        }
+
+        // The single-flight lock makes one slow chain fatal to every poll, so
+        // the reconciliation itself is bounded: a caller that cannot get an
+        // answer in time says so and leaves the window unpopulated for the next
+        // attempt.
+        let started = std::time::Instant::now();
+        let report = match tokio::time::timeout(
+            self.request_timeout,
+            self.reconciler.report(&*self.ledger, now),
+        )
+        .await
+        {
+            Ok(Ok(report)) => report,
+            Ok(Err(e)) => {
+                self.metrics.observe_failure();
+                if trigger.is_schedule() {
+                    self.metrics.observe_scheduled_failure();
+                }
+                return Err(RefreshFailure {
+                    timeout: false,
+                    message: e.to_string(),
+                });
+            }
+            Err(_) => {
+                self.metrics.observe_failure();
+                if trigger.is_schedule() {
+                    self.metrics.observe_scheduled_failure();
+                }
+                return Err(RefreshFailure {
+                    timeout: true,
+                    message: format!(
+                        "reconciliation did not finish within {}s",
+                        self.request_timeout.as_secs()
+                    ),
+                });
+            }
+        };
+        self.metrics
+            .observe_run(started.elapsed().as_secs_f64(), &report.summary);
+        if trigger.is_schedule() {
+            self.metrics.observe_scheduled_run();
+        }
+        // An anchored replay answers a different question about a past window, so
+        // it is kept out of the run history: mixing it in would let `?since=`
+        // compare a past window against today's chain.
+        let previous_run = self.history.latest_id().await;
+        let stored = self.history.record(report).await;
+        let mut report = stored.report;
+        report.run_id = Some(stored.run_id);
+        *cached = Some(CachedReport {
+            report: report.clone(),
+            stored_at_unix: now,
+        });
+        tracing::debug!(
+            trigger = trigger.as_str(),
+            run = ?report.run_id,
+            "reconciliation finished"
+        );
+        // A run pair is the only moment a flip is new, so it is the moment to
+        // push it. Detached from the response: the report is already built, and
+        // a receiver that is slow or down must cost a counter and a log line,
+        // not a failed reconcile.
+        if let (Some(notifier), Some(previous)) = (self.alerts.clone(), previous_run) {
+            if let SinceOutcome::Changes(set) = self.history.since(&previous).await {
+                let metrics = Arc::clone(&self.metrics);
+                tokio::spawn(async move {
+                    let outcome = notifier.dispatch(&set).await;
+                    metrics.observe_alert(outcome.label());
+                    if let Some(error) = outcome.error() {
+                        tracing::warn!(
+                            since = %set.since,
+                            latest = %set.latest,
+                            %error,
+                            "webhook delivery failed"
+                        );
+                    }
+                });
+            }
+        }
+        Ok((report, CacheState::Miss))
+    }
+}
+
+/// Runs the reconciler on a timer until `stop` flips, so a flip is pushed even
+/// when nobody polls.
+///
+/// The first run happens immediately: a process that just started has an empty
+/// window, and with alerts configured it has no baseline to compare against
+/// until one run has landed. Afterwards each tick waits for `period`, and a
+/// failure backs off so a broken RPC is not hammered once per window.
+pub async fn watch_loop(
+    state: AppState,
+    period: std::time::Duration,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) {
+    let period = period.max(std::time::Duration::from_millis(1));
+    let mut failures = 0u32;
+    let mut started = false;
+    loop {
+        // The first tick is immediate — a fresh process has an empty window and,
+        // with alerts configured, no baseline until one run lands. Every later
+        // tick waits, including the healthy ones: zero here would spin the CPU
+        // and read the chain as fast as the loop can go.
+        let delay = if started {
+            backoff_after(period, failures)
+        } else {
+            std::time::Duration::ZERO
+        };
+        started = true;
+        tokio::select! {
+            _ = stop.wait_for(|stopping| *stopping) => return,
+            () = tokio::time::sleep(delay) => {}
+        }
+        match state.refresh(Trigger::Schedule).await {
+            Ok((report, cache_state)) => {
+                failures = 0;
+                tracing::debug!(
+                    run = ?report.run_id,
+                    cache = cache_state.as_str(),
+                    "scheduled reconciliation finished"
+                );
+            }
+            Err(failure) => {
+                failures = failures.saturating_add(1);
+                tracing::warn!(
+                    attempt = failures,
+                    timeout = failure.timeout,
+                    error = %failure.message,
+                    "scheduled reconciliation failed; backing off"
+                );
+            }
+        }
+    }
+}
+
+/// Backoff for a failing scheduler: `period * 2^n`, capped at eight windows and
+/// at five minutes.
+///
+/// Without the cap a deployment whose RPC is down for an hour would wait an hour
+/// between attempts after a while, so a recovered chain would go unnoticed for a
+/// whole backoff. Without the multiplier, a chain that is down for a day would
+/// cost one timeout per window for that day.
+fn backoff_after(period: std::time::Duration, failures: u32) -> std::time::Duration {
+    let doublings = failures.min(3);
+    period
+        .saturating_mul(1 << doublings)
+        .min(std::time::Duration::from_secs(300))
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
@@ -229,75 +439,15 @@ async fn reconcile(
         };
     }
 
-    let now = now_unix();
-    // The refresh window is the same one `Cache-Control` advertises. Holding
-    // the lock across the reconciliation makes the window single-flight: a
-    // burst of polls waits for one report instead of queueing an RPC read each.
-    let mut cached = state.cache.0.lock().await;
-    if let Some(hit) = cached
-        .as_ref()
-        .filter(|hit| now.saturating_sub(hit.stored_at_unix) < state.refresh_seconds as i64)
-    {
-        state.metrics.observe_cache_hit();
-        return report_response(&state, &hit.report, format, CacheState::Hit);
+    // The refresh window is the same one `Cache-Control` advertises, and the
+    // same one the scheduler uses. Both go through `refresh`, which holds the
+    // window lock across the reconciliation, so a burst of polls waits for one
+    // report instead of queueing an RPC read each.
+    match state.refresh(Trigger::Request).await {
+        Ok((report, cache_state)) => report_response(&state, &report, format, cache_state),
+        Err(failure) if failure.timeout => timeout_response(&state),
+        Err(failure) => error_response(StatusCode::BAD_GATEWAY, &failure.message),
     }
-    state.metrics.observe_cache_miss();
-
-    // The single-flight lock makes one slow chain fatal to every poll, so the
-    // reconciliation itself is bounded: a request that cannot get an answer in
-    // time says so and leaves the window unpopulated for the next attempt.
-    let started = std::time::Instant::now();
-    let report = match tokio::time::timeout(
-        state.request_timeout,
-        state.reconciler.report(&*state.ledger, now),
-    )
-    .await
-    {
-        Ok(Ok(report)) => report,
-        Ok(Err(e)) => {
-            state.metrics.observe_failure();
-            return error_response(StatusCode::BAD_GATEWAY, &e.to_string());
-        }
-        Err(_) => {
-            state.metrics.observe_failure();
-            return timeout_response(&state);
-        }
-    };
-    state
-        .metrics
-        .observe_run(started.elapsed().as_secs_f64(), &report.summary);
-    // An anchored replay answers a different question about a past window, so it
-    // is kept out of the run history: mixing it in would let `?since=` compare a
-    // past window against today's chain.
-    let previous_run = state.history.latest_id().await;
-    let stored = state.history.record(report).await;
-    let mut report = stored.report;
-    report.run_id = Some(stored.run_id);
-    *cached = Some(CachedReport {
-        report: report.clone(),
-        stored_at_unix: now,
-    });
-    // A run pair is the only moment a flip is new, so it is the moment to push it.
-    // Detached from the response: the report is already built, and a receiver that
-    // is slow or down must cost a counter and a log line, not a failed reconcile.
-    if let (Some(notifier), Some(previous)) = (state.alerts.clone(), previous_run) {
-        if let SinceOutcome::Changes(set) = state.history.since(&previous).await {
-            let metrics = Arc::clone(&state.metrics);
-            tokio::spawn(async move {
-                let outcome = notifier.dispatch(&set).await;
-                metrics.observe_alert(outcome.label());
-                if let Some(error) = outcome.error() {
-                    tracing::warn!(
-                        since = %set.since,
-                        latest = %set.latest,
-                        %error,
-                        "webhook delivery failed"
-                    );
-                }
-            });
-        }
-    }
-    report_response(&state, &report, format, CacheState::Miss)
 }
 
 /// `GET /api/v1/changes?since=<run_id>`: what moved between two runs.
@@ -479,8 +629,11 @@ fn parse_format(params: &HashMap<String, String>) -> std::result::Result<OutputF
 }
 
 /// How the response was produced, surfaced as `X-Recon-Cache`.
+///
+/// Public because [`AppState::refresh`] reports it: the scheduler ignores it,
+/// the HTTP handler turns it into a header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CacheState {
+pub enum CacheState {
     /// Served from the report retained for this refresh window.
     Hit,
     /// Reconciled for this request and stored for the next one.
@@ -490,7 +643,9 @@ enum CacheState {
 }
 
 impl CacheState {
-    fn as_str(self) -> &'static str {
+    /// The header value a request is answered with.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
         match self {
             CacheState::Hit => "hit",
             CacheState::Miss => "miss",
@@ -621,5 +776,33 @@ mod tests {
         assert!(constant_time_eq(b"secret", b"secret"));
         assert!(!constant_time_eq(b"secret", b"secreT"));
         assert!(!constant_time_eq(b"secret", b"secre"));
+    }
+
+    fn backoff(period_secs: u64, failures: u32) -> u64 {
+        backoff_after(std::time::Duration::from_secs(period_secs), failures).as_secs()
+    }
+
+    #[test]
+    fn backoff_doubles_until_it_hits_the_cap() {
+        // The first retry waits one window, i.e. the same as the healthy path.
+        assert_eq!(backoff(30, 0), 30);
+        assert_eq!(backoff(30, 1), 60);
+        assert_eq!(backoff(30, 2), 120);
+        assert_eq!(backoff(30, 3), 240);
+        // Eight windows is the ceiling; further failures stop doubling there.
+        assert_eq!(backoff(30, 4), 240);
+        assert_eq!(backoff(30, 40), 240);
+        // A long window is capped at five minutes instead of growing to forty.
+        assert_eq!(backoff(600, 3), 300);
+        assert_eq!(backoff(600, 1), 300);
+    }
+
+    #[test]
+    fn backoff_scales_the_period_and_nothing_else() {
+        // Zero is not special-cased here: `watch_loop` floors the period at 1ms
+        // before calling, so a misconfigured zero cannot become a busy loop, and
+        // this function stays a pure multiply with no hidden timers.
+        assert_eq!(backoff(0, 3), 0);
+        assert!(backoff_after(std::time::Duration::from_millis(1), 3) > std::time::Duration::ZERO);
     }
 }

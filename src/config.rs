@@ -150,6 +150,10 @@ pub struct ServerConfig {
     pub webhook_max_attempts: u32,
     /// Upper bound on a single alert POST.
     pub webhook_timeout_seconds: u64,
+    /// Run the reconciler on `refresh_seconds` instead of waiting for a poll.
+    /// Off by default: a read-only service must not spend an RPC read per window
+    /// until an operator asks it to.
+    pub watch: bool,
 }
 
 impl Default for ServerConfig {
@@ -163,6 +167,7 @@ impl Default for ServerConfig {
             webhook_url: String::new(),
             webhook_max_attempts: crate::alerts::DEFAULT_MAX_ATTEMPTS,
             webhook_timeout_seconds: crate::alerts::DEFAULT_TIMEOUT_SECONDS,
+            watch: false,
         }
     }
 }
@@ -309,6 +314,11 @@ impl Config {
         }
         if let Some(value) = env("RECON_MOCK_FIXTURE") {
             self.mock.fixture = value;
+        }
+        if let Some(value) = env("RECON_WATCH") {
+            self.server.watch = value
+                .parse()
+                .map_err(|_| ReconError::Config("RECON_WATCH must be true or false".into()))?;
         }
         Ok(())
     }
@@ -675,5 +685,22 @@ mod tests {
         cfg.server.webhook_max_attempts = 3;
         cfg.server.webhook_timeout_seconds = 5;
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn watching_is_off_unless_the_config_asks_for_it() {
+        // A read-only service that starts spending one RPC read per window the
+        // moment it is upgraded would be a surprise, so the default has to stay
+        // off and only an explicit `watch = true` turns it on.
+        let parsed = toml::from_str::<Config>("[server]\nbind = \"127.0.0.1:8081\"\n")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!parsed.server.watch);
+        assert!(!Config::default().server.watch);
+
+        let parsed =
+            toml::from_str::<Config>("[server]\nwatch = true\n").unwrap_or_else(|e| panic!("{e}"));
+        assert!(parsed.server.watch);
+        // A wrong type is a startup error, not a silently ignored line.
+        assert!(toml::from_str::<Config>("[server]\nwatch = \"yes\"\n").is_err());
     }
 }

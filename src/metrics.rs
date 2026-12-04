@@ -29,6 +29,11 @@ const RECORDS: &str = "recon_records";
 const CACHE_HITS: &str = "recon_cache_hits_total";
 const CACHE_MISSES: &str = "recon_cache_misses_total";
 const ALERTS: &str = "recon_alerts_total";
+/// Runs started by `--watch` rather than by a request. The label-free totals
+/// above keep counting every run, so an existing dashboard is unaffected by
+/// this split.
+const SCHEDULED_RUNS: &str = "recon_scheduled_runs_total";
+const SCHEDULED_FAILURES: &str = "recon_scheduled_failures_total";
 
 /// Every result exists from the first scrape, so "no alerts fired" reads as
 /// four zeros instead of a missing sample.
@@ -54,6 +59,8 @@ pub struct Metrics {
     cache_hits: IntCounter,
     cache_misses: IntCounter,
     alerts: IntCounterVec,
+    scheduled_runs: IntCounter,
+    scheduled_failures: IntCounter,
 }
 
 impl Metrics {
@@ -107,6 +114,14 @@ impl Metrics {
             ),
             &["result"],
         )?;
+        let scheduled_runs = IntCounter::new(
+            SCHEDULED_RUNS,
+            "Reports the scheduler computed without waiting for a request.",
+        )?;
+        let scheduled_failures = IntCounter::new(
+            SCHEDULED_FAILURES,
+            "Scheduled attempts that failed or timed out (they are also counted in recon_reconcile_failures_total).",
+        )?;
 
         for collector in [
             Box::new(http_requests.clone()) as Box<dyn prometheus::core::Collector>,
@@ -117,6 +132,8 @@ impl Metrics {
             Box::new(cache_hits.clone()),
             Box::new(cache_misses.clone()),
             Box::new(alerts.clone()),
+            Box::new(scheduled_runs.clone()),
+            Box::new(scheduled_failures.clone()),
         ] {
             registry.register(collector)?;
         }
@@ -140,6 +157,8 @@ impl Metrics {
             cache_hits,
             cache_misses,
             alerts,
+            scheduled_runs,
+            scheduled_failures,
         })
     }
 
@@ -157,6 +176,16 @@ impl Metrics {
 
     pub fn observe_failure(&self) {
         self.reconcile_failures.inc();
+    }
+
+    /// A scheduled attempt is a run like any other — the label-free totals keep
+    /// counting it — plus one on the counter that says *who* asked for it.
+    pub fn observe_scheduled_run(&self) {
+        self.scheduled_runs.inc();
+    }
+
+    pub fn observe_scheduled_failure(&self) {
+        self.scheduled_failures.inc();
     }
 
     pub fn observe_cache_hit(&self) {
