@@ -73,6 +73,18 @@ WantedBy=multi-user.target
 
 The process only needs outbound HTTPS to the RPC and ledger endpoints; no elevated privileges.
 
+With webhook alerts, add `--watch` and a `refresh_seconds` you are willing to pay for — one chain
+read per window, whether or not anyone polls:
+
+```ini
+Environment=RECON_WATCH=true
+Environment=RECON_REFRESH_SECONDS=60
+ExecStart=/usr/local/bin/recon --config /etc/kite-x402-recon/recon.toml serve
+```
+
+`systemctl stop` sends SIGTERM, which cancels the scheduler first and then lets a run in flight
+finish, so a stop never leaves a half-written report or a truncated alert.
+
 ## Scheduled reconciliation (cron / CI)
 
 ```bash
@@ -225,10 +237,20 @@ is droppable at the receiver).
 
 What to know before switching this on:
 
-- **Alerts ride on runs.** `serve` reconciles when a request arrives, so a flip is only detectable
-  when something polled. Keep the uptime check (or a cron `curl`) pointed at
-  `/api/v1/reconcile`; with no traffic there are no runs and no alerts. A self-scheduling loop is
-  not implemented yet — the limitation is stated rather than implied.
+- **Alerts ride on runs, so give the timer a clock.** Without `--watch`, `serve` reconciles only when
+  a request arrives: a flip is detectable only if something polled. Either keep a cron `curl` on
+  `/api/v1/reconcile`, or set `RECON_WATCH=true` and let the server reconcile every
+  `refresh_seconds`. The second is the intended production setting for alerting:
+
+  ```bash
+  RECON_WEBHOOK_URL=https://hooks.slack.com/services/T000/B000/xxxx \
+  RECON_WATCH=true RECON_REFRESH_SECONDS=60 recon serve
+  # recon_scheduled_runs_total climbs once a minute with nobody polling
+  ```
+
+  A failing chain does not spin: the scheduler backs off `period × 2^n` up to five minutes and
+  resets on the next success, so an RPC outage costs a handful of attempts, not a minute-by-minute
+  hammering, and recovery is noticed within five minutes.
 - **Best effort, deliberately.** Deliveries are attempted after the report is answered, retried
   `server.webhook_max_attempts` times with backoff, then counted and logged
   (`recon_alerts_total{result="failed"}`). The pending queue is the process's memory: a restart

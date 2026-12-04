@@ -29,7 +29,7 @@ cargo test
 | Ledger | JSONL line numbers on parse errors, `{records:[…]}` vs array vs garbage, `kite-x402-hono` receipt normalisation (camelCase fields, ms/second timestamps, numeric amounts) |
 | Report | JSON round-trip, text/markdown mode label, searched block range in all three renderings, CSV row shape and RFC 4180 quoting of commas/quotes/newlines, exit-code matrix |
 | Capture | transfers → records, unique ids for several transfers in one transaction, JSONL round-trip, capture → scan round trip, captured range replayed by an anchored scan, window→block arithmetic (`blocks_for_window` incl. empty/rounding cases), chain-measured window alignment, inverted block range rejected, conflicting range flags rejected |
-| Server | constant-time compare, bearer enforcement |
+| Server | constant-time compare, bearer enforcement, refresh-window cache (`hit`/`miss`/`bypass`), request deadline → `504`, single-flight (a 150 ms slow chain with two simultaneous polls costs one run), scheduler (`watch_loop` produces runs with no request, a stop signal ends it without waiting out the period, a failing schedule counts a scheduled failure instead of a run, backoff curve), `RECON_WATCH` default off |
 
 ## Determinism
 

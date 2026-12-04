@@ -77,11 +77,16 @@ It describes **this process**, not stored history: counters reset on restart.
 | `recon_cache_hits_total` | counter | — | Reconcile requests answered from the retained report. |
 | `recon_cache_misses_total` | counter | — | Reconcile requests that had to compute a report. |
 | `recon_alerts_total` | counter | `result` | Webhook dispatches by result: `sent`, `failed`, `already_sent` (this pair was already posted), `nothing` (the pair had no alertable event). All four exist at zero from the first scrape. |
+| `recon_scheduled_runs_total` | counter | — | Reports the `--watch` scheduler computed with no request behind them. Also counted in `recon_reconcile_runs_total`, so an older dashboard keeps its run rate. |
+| `recon_scheduled_failures_total` | counter | — | Scheduled attempts that failed or timed out. Also counted in `recon_reconcile_failures_total`; a non-zero rate here with a zero `recon_cache_*` rate means the RPC, not the traffic, is the problem. |
 
 Deliberate omissions: no transaction hash, payer, invoice id or client address is ever a label —
 those are unbounded cardinality and would turn a scrape into a memory leak. `at_block` replays are
 answered from the chain and are not counted as window runs; their HTTP call is still counted by
-`recon_http_requests_total`.
+`recon_http_requests_total`. `recon_cache_hits_total` / `recon_cache_misses_total` count *requests*
+only: a `--watch` tick is the heartbeat the window exists for, so it always reconciles and is counted
+in `recon_scheduled_runs_total` instead. A scrape with scheduled runs and zero cache traffic means
+nobody is polling and the timer is the only reader of the chain.
 
 ```bash
 curl -H "Authorization: Bearer $RECON_API_TOKEN" localhost:8081/metrics

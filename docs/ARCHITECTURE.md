@@ -52,7 +52,8 @@ src/
   changes.rs     run history + report diff behind `/api/v1/changes` (no hashing, no deps)
   metrics.rs     Prometheus registry, counters/gauges for `/metrics`
   report.rs      text / json / markdown rendering + exit codes
-  server.rs      axum router, bearer auth, AppState
+  server.rs      axum router, bearer auth, AppState; `AppState::refresh` (request or schedule
+                 trigger, one window, one run), `watch_loop` for `serve --watch`
 fixtures/
   ledger.jsonl                 one record per outcome, synthetic
   chain_mock.json              matching receipts and transfers, synthetic
@@ -102,9 +103,16 @@ docs/
 
 ### `serve`
 
-Same reconciler, executed per request (no background cache). Auth is a constant-time comparison of
-the bearer token from the configured env var. The response is the identical `Report` shape as the
-CLI, so a CI job and a dashboard can share one parser.
+Same reconciler, executed on demand: `AppState::refresh(Trigger)` holds the window lock across the
+reconciliation, so one report serves every request inside `refresh_seconds` and a burst of polls waits
+for one chain read instead of queueing its own. Auth is a constant-time comparison of the bearer token
+from the configured env var. The response is the identical `Report` shape as the CLI, so a CI job and a
+dashboard can share one parser.
+
+With `server.watch` on, `main` spawns `watch_loop`, which calls the same `refresh(Trigger::Schedule)`
+every `refresh_seconds`; the flag only changes who asks, never how a report is built. The loop is
+cancelled through the shutdown signal that also stops `axum::serve`, and `main` awaits it after the
+listener returns, so an in-flight run finishes before the process exits.
 
 ## Design decisions
 

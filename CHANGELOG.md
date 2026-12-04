@@ -7,6 +7,17 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- Scheduled reconciliation: `server.watch` (`RECON_WATCH`, or `serve --watch`) makes `serve`
+  reconcile every `refresh_seconds` with no request behind it, which is what makes push alerts work
+  in a deployment where nobody polls. The timer shares the single-flight lock and the refresh window
+  with the request path, so a poll that lands between two ticks is answered from the window the tick
+  wrote; a tick itself always reconciles (deduplicating the heartbeat would let a tick landing a
+  millisecond early skip a whole window). A failed run backs off `period × 2^n` (n capped at 3,
+  ceiling five minutes) and resets on success. The loop stops through the same graceful-shutdown path
+  as the HTTP listener, and a run in flight finishes, so `SIGTERM` never truncates a report. New
+  `recon_scheduled_runs_total` / `recon_scheduled_failures_total`; scheduled runs are also counted in
+  `recon_reconcile_runs_total`, so an existing dashboard keeps its run rate. `recon_cache_*` counts
+  requests only.
 - Push alerts: `server.webhook_url` (`RECON_WEBHOOK_URL`) makes `serve` POST a run pair's flips to
   a webhook, so the person on call hears about a `matched → mismatched` settlement without polling.
   The body carries a Slack/Discord-compatible `text` line plus the structured events from the change
@@ -17,8 +28,8 @@ All notable changes to this project are documented here. Format follows
   with backoff, bounded by `server.webhook_timeout_seconds`, and posted at most once per run pair
   per process. The URL is the credential, so a non-loopback `http://` URL is rejected at startup.
   New `recon_alerts_total{result}` counter on `/metrics`, with all four results present at zero.
-  Limits stated in the README: the queue is process memory, and alerts ride on runs — a run has to
-  be produced, which today means something polled.
+  Limits stated in the README: the queue is process memory, and alerts ride on runs — which is why
+  `server.watch` was added below.
 - `GET /api/v1/changes?since=<run_id>`: what moved between two runs, so a poller no longer has to
   download two reports and diff them by eye. Every windowed report now carries `run_id` in the body
   and `X-Recon-Run` in the header (a cache hit replays the same id); handing it back as `since`

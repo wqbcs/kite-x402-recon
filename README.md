@@ -203,6 +203,37 @@ Key fields:
 | `server.webhook_url` | Where a run's flips are POSTed (`RECON_WEBHOOK_URL`). Empty disables alerting. The URL **is** the credential, so plaintext `http://` is only accepted for loopback hosts. |
 | `server.webhook_max_attempts` | Attempts per run pair before giving up. Default 3, `1..=10`. |
 | `server.webhook_timeout_seconds` | Upper bound on one alert POST. Default 5, `1..=60`. |
+| `server.watch` | Reconcile every `refresh_seconds` without waiting for a poll (`RECON_WATCH`, or `serve --watch`). Off by default, so a read-only service spends no RPC reads until you ask. |
+
+### Reconciling without a poller
+
+A served instance normally computes a report when someone asks for one. That is the wrong clock for
+push: a flip can only be POSTed by a run, and if nobody polls, no run happens. `server.watch = true`
+(or `serve --watch`, or `RECON_WATCH=true`) makes the server reconcile on `refresh_seconds` itself:
+
+```
+RECON_WATCH=true RECON_REFRESH_SECONDS=30 recon serve
+# INFO recon: scheduled reconciliation enabled period_seconds=30
+```
+
+Behaviour worth knowing before you turn it on:
+
+- **One window, one run.** The timer and the polls share the same single-flight lock and the same
+  refresh window, so a poll that lands between two ticks is answered from the window the tick wrote
+  instead of paying a second RPC read.
+- **A tick always reconciles.** The window deduplicates requests, not the heartbeat: a tick landing a
+  millisecond early would otherwise skip a whole window and the schedule would drift.
+- **Failures back off, they do not stop.** A failed run waits `period × 2^n` (n capped at 3, ceiling
+  five minutes) and resets on the next success. A dead RPC is not hammered once per window, and a
+  recovered one is noticed within five minutes.
+- **It stops with the server.** The scheduler is cancelled through the same shutdown path as the HTTP
+  listener, and a run already in flight is allowed to finish, so `SIGTERM` never truncates a report.
+- **Counted apart.** `recon_scheduled_runs_total` / `recon_scheduled_failures_total` say what the timer
+  did. Scheduled runs also increment `recon_reconcile_runs_total`, so a dashboard that predates the
+  split keeps working.
+
+The end-to-end check is in [`docs/EVIDENCE.md`](docs/EVIDENCE.md) §4: a served instance with no polls
+detects a hand-edited ledger on the next tick and POSTs the flip.
 
 ### Flip alerts
 
@@ -296,7 +327,7 @@ points one transfer at two invoices. `scan` still reports the first claim as mat
 | --- | --- |
 | `GET /healthz` | `{"status":"ok","mode":…,"chain_id":…,"auth":"bearer"\|"disabled"}` — liveness, never touches the chain |
 | `GET /readyz` | Readiness: reads a chain tip **and** parses the ledger; `{"status":"ready","tip":…,"records":…}`, or `503` naming the failing side |
-| `GET /metrics` | Prometheus text exposition: request counters by route template and status, reconcile runs/failures/duration, record gauges by outcome, cache hits and misses, webhook dispatches by result. Process-local (resets on restart); requires the same bearer token as `/api/v1/*` when one is configured |
+| `GET /metrics` | Prometheus text exposition: request counters by route template and status, reconcile runs/failures/duration, record gauges by outcome, cache hits and misses, webhook dispatches by result, and (with `server.watch`) scheduled runs and failures apart from request-driven ones. Process-local (resets on restart); requires the same bearer token as `/api/v1/*` when one is configured |
 | `GET /api/v1/reconcile` | Full report JSON, same shape as `scan --format json`; `Cache-Control: max-age=<refresh_seconds>` plus `X-Recon-Cache: hit\|miss\|bypass`, because one report is retained for that window; `run_id` / `X-Recon-Run` names the run for `?since=` |
 | `GET /api/v1/records/{transaction}` | One settlement judged on its own: the ledger record plus its outcome, reason, block and confirmations, at the tip it used. `unknown` when two records claim the hash (the reason names both). `400` for a malformed hash, `404` when the ledger never mentions it, `no-store` because confirmations age |
 | `GET /api/v1/changes?since=<run_id>` | What moved since the run you last saw: `flipped` and `appeared` records with both outcomes, plus a record-count delta. `no-store`; `404` for a run this process no longer holds |
@@ -361,11 +392,12 @@ receipt normalisation, `capture → scan` round trip, bearer auth, JSON shape, e
   HTTP endpoint are implemented; no other gateway's private store shape is supported yet.
 - **Log search is block-window based**, not timestamp-optimised: a very old record needs a larger
   `search_lookback_blocks` (bounded to 200 000) and a provider that allows that range for `eth_getLogs`.
-- **No websocket subscriptions**: reconciliation is pull-based (`scan` or polling `serve`).
-- **Alerts ride on runs, not on a timer**: `serve` reconciles when a request arrives, so a flip is
-  detected and pushed only when something polled. Point an uptime check (or a cron `curl`) at
-  `/api/v1/reconcile` until a self-scheduling loop exists; without traffic there are no runs to
-  compare. Delivery is best effort: the queue is this process's memory.
+- **No websocket subscriptions**: reconciliation is pull-based (`scan`, polling `serve`, or the
+  `--watch` timer described above).
+- **Alerts need a clock you switch on**: with `server.watch` off, `serve` reconciles only when a
+  request arrives, so a flip is detected and pushed only when something polled. Turn `--watch` on (or
+  keep a cron `curl` on `/api/v1/reconcile`). Delivery is best effort either way: the queue is this
+  process's memory, and a restart drops a pending post.
 - **Token decimals come from config or `eth_call`** at probe time; if the contract is non-standard,
   set `chain.token_decimals` explicitly.
 - **Mainnet is untested by this repo's CI**: mainnet parameters are presets only; verify the token

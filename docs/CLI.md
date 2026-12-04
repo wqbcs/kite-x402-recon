@@ -172,14 +172,20 @@ recon --config recon.toml inspect 0x1111…1111 --format json | jq .record.outco
 | Option | Meaning |
 | --- | --- |
 | `--bind <addr>` | Override `server.bind` for this run. |
+| `--watch` | Reconcile every `server.refresh_seconds` instead of only on request. Same effect as `server.watch = true` / `RECON_WATCH=true`; the flag wins when both are set. |
 
 ```bash
 RECON_API_TOKEN=change-me recon --config recon.toml serve --bind 127.0.0.1:8081
 curl -s localhost:8081/healthz
 curl -s -H "Authorization: Bearer change-me" localhost:8081/api/v1/reconcile | jq '.summary'
+
+# Push flips with nobody polling:
+RECON_WEBHOOK_URL=https://hooks.example.com/services/T000 RECON_REFRESH_SECONDS=60 \
+  recon serve --watch
 ```
 
-Stops on Ctrl-C / SIGTERM with a graceful shutdown.
+Stops on Ctrl-C / SIGTERM with a graceful shutdown. With `--watch` the scheduler is cancelled first
+and a run already in flight is allowed to finish, so the exit never truncates a report.
 
 ## `recon capture`
 

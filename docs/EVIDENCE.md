@@ -744,9 +744,78 @@ reached loopback — inside the default `webhook_timeout_seconds=5`, but worth k
 that bound on Windows. The counter moved only after the response, so `recon_alerts_total` is read
 after the delivery, not in the same instant as the report.
 
-What the run does **not** prove: delivery across a restart (the queue is memory), and detection with
-no traffic at all (a run has to be produced for a pair to exist). Both are stated as limits in the
-README and `docs/DEPLOYMENT.md` rather than papered over.
+What the run does **not** prove: delivery across a restart (the queue is memory). It also does not
+prove detection without traffic — that gap is the next section.
+
+## Scheduled reconciliation: a flip found with nobody polling (2026-12-04)
+
+`serve --watch` gives the server its own clock. This run proves the timer alone produces runs and
+alerts: the script **never** calls `/api/v1/reconcile`, and the only HTTP it makes is a `/metrics`
+scrape and one `/api/v1/changes` query *after* the delivery had already happened.
+
+Setup: mock chain, file ledger in a temp dir, bind `127.0.0.1:18082`, `RECON_REFRESH_SECONDS=2`,
+`RECON_WATCH` left `false` so the `--watch` flag is what turns it on, loopback receiver on
+`127.0.0.1:9099/hook`, `RUST_LOG=kite_x402_recon=debug` so each tick is timestamped.
+
+```
+baseline runs logged: 2
+ledger edited at 17:33:47.509; no poll has been made
+--- scheduled counters (no request ever touched the cache) ---
+recon_cache_hits_total 0
+recon_cache_misses_total 0
+recon_reconcile_runs_total 5
+recon_scheduled_failures_total 0
+recon_scheduled_runs_total 5
+--- changes since the baseline run ---
+flipped=1 appeared=0 latest=r5
+```
+
+Server log, one line per tick (±2.03 s, i.e. the configured period):
+
+```
+01:33:45.244Z DEBUG scheduled reconciliation finished run=Some("r1") cache="miss"
+01:33:47.280Z DEBUG scheduled reconciliation finished run=Some("r2") cache="miss"
+01:33:49.310Z DEBUG scheduled reconciliation finished run=Some("r3") cache="miss"
+01:33:51.331Z DEBUG scheduled reconciliation finished run=Some("r4") cache="miss"
+01:33:53.421Z DEBUG scheduled reconciliation finished run=Some("r5") cache="miss"
+```
+
+The ledger edit landed between r2 (`47.280`) and r3 (`49.310`); r3 is the run that caught it, so the
+detection latency is **1.80 s against a 2 s period** — the flip is seen on the first tick after the
+change, which is the strongest guarantee a fixed-period poller can give. The receiver's log shows the
+POST accepted 35 ms after that run (`post accepted at 17:33:49.345`).
+
+Zero `recon_cache_hits_total` / `recon_cache_misses_total` is the load-bearing number: with no
+requests, every one of the five runs is attributed to `recon_scheduled_runs_total`, and
+`recon_reconcile_runs_total` still counts them (5 = 5), so a dashboard written before the split keeps
+its run rate.
+
+Delivered body (same shape as the pull-based run above, now produced with no poller):
+
+```
+{"text":"recon: 1 change on chain 2368 (r2→r3); inv_ok matched→mismatched: receipt settled 10000 atomic units, 20000 were expected","event":"recon.flip","chain_id":2368,"since":"r2","latest":"r3","chain_tip":1000,"generated_at":"2026-12-04T01:33:49Z","window_minutes":60,"flips":1,"appeared":0,"events":[{"event_id":"r2:r3:inv_ok:matched->mismatched","kind":"flipped","record_id":"inv_ok","tx_hash":"0x1111…","before":"matched","after":"mismatched","reason":"receipt settled 10000 atomic units, 20000 were expected"}]}
+```
+
+Two honest caveats about this host, both receiver-side and not project behaviour:
+
+- The toy receiver is a PowerShell script; it accepted the POST 35 ms after the run but took ~5 s to
+  write the body to disk, so a script-level "time to file appeared" number (~6.9 s) overstates the
+  service's latency by an order of magnitude. The timestamps above are the ones to read.
+- As in the previous section, the first loopback POST on this Windows box paid several seconds of
+  system-proxy discovery (`no_proxy` unset), which is why `generated_at` and the accept time are
+  compared rather than wall-clock deltas measured outside the process.
+
+What is pinned by tests instead of by this run: two simultaneous polls share one reconciliation
+(`polls_racing_inside_one_window_share_a_single_reconciliation`, a 150 ms slow chain so the overlap
+is real), a stopped scheduler returns immediately instead of waiting out a 1 h period
+(`a_stopped_scheduler_exits_without_waiting_for_the_next_period`), a failing schedule counts as a
+scheduled failure and not a run (`a_failing_schedule_is_counted_apart_from_a_failing_poll`), and the
+backoff curve (`backoff_doubles_until_it_hits_the_cap`).
+
+What the run does **not** prove: that the scheduler survives a real RPC outage end to end (only the
+backoff function and the failure counters are tested), and that a run in flight finishes after
+SIGTERM on Linux — on this host the process was stopped with `Stop-Process`, so the graceful path is
+covered by reading the code and by the integration test, not by this log.
 
 ## Boundaries stated up front
 

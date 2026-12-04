@@ -59,6 +59,11 @@ webhook_url = ""
 # Attempts per run pair, and the deadline on one POST. 1..=10 and 1..=60.
 webhook_max_attempts = 3
 webhook_timeout_seconds = 5
+# Reconcile every refresh_seconds without waiting for a poll (also --watch /
+# RECON_WATCH=true). Off by default so a read-only service spends no RPC reads
+# until you ask; with webhook_url set this is what lets an alert happen when
+# nobody is polling.
+watch = false
 
 [mock]
 fixture = "fixtures/chain_mock.json"
