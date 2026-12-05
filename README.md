@@ -236,6 +236,7 @@ Key fields:
 | `server.webhook_max_attempts` | Attempts per run pair before giving up. Default 3, `1..=10`. |
 | `server.webhook_timeout_seconds` | Upper bound on one alert POST. Default 5, `1..=60`. |
 | `server.watch` | Reconcile every `refresh_seconds` without waiting for a poll (`RECON_WATCH`, or `serve --watch`). Off by default, so a read-only service spends no RPC reads until you ask. |
+| `server.rate_limit_per_minute` | Requests per client per minute on `/api/v1/*` (`RECON_RATE_LIMIT_PER_MINUTE`). Empty or `0` disables it. `/metrics`, `/healthz` and `/readyz` are never metered. Valid range `1..=600000`. |
 
 ### Reconciling without a poller
 
@@ -284,6 +285,34 @@ derived from the pair of runs and the transition, so the same event always has t
 Three limits are deliberate: a delivery failure never changes the reconcile answer (it is a counter
 and a log line, attempted after the report is built); the pending queue is this process's memory and
 a restart drops it; and a run pair is posted at most once per process.
+
+### Rate limiting a shared instance
+
+One bearer token guards the whole API, so nothing stops a dashboard refreshing in a loop, a retrying
+script or a scanner from spending the RPC budget an audit needs. `server.rate_limit_per_minute`
+(`RECON_RATE_LIMIT_PER_MINUTE`) puts a token bucket in front of `/api/v1/*`:
+
+```
+RECON_RATE_LIMIT_PER_MINUTE=60 recon serve
+# INFO recon: per-client rate limit enabled for /api/v1 per_minute=60 max_clients=4096
+```
+
+- **Metered:** every `/api/v1/*` response carries `RateLimit-Limit`, `RateLimit-Remaining` and
+  `RateLimit-Reset` (seconds until the bucket is full again), so a client can pace itself instead of
+  discovering the limit by collecting `429`s.
+- **Rejected:** `429` with `Retry-After` (seconds until one request fits) and the same three headers.
+  The body is one line, and the request still lands in `recon_http_requests_total{status="429"}`, so a
+  dashboard can see the rejection rate next to the traffic that caused it.
+- **Exempt:** `/metrics`, `/healthz` and `/readyz`. A scrape or a probe that answers `429` reads as a
+  dead service rather than a busy one, and the refresh loop tripping the API is exactly what
+  `/metrics` is there to show.
+- **Per client:** the bucket is keyed on the transport peer address. Behind a reverse proxy every
+  caller collapses into the proxy's address — rate limit at the proxy in that deployment, or all
+  callers share one bucket.
+- **Bounded memory:** at most 4096 client buckets, idle ones are dropped after ten minutes, and a
+  full table evicts the least recently seen client. The budget is read once at startup.
+
+Off by default: a process that reconciles for you should not start refusing to.
 
 ## Ledger record format
 

@@ -187,6 +187,11 @@ RECON_WEBHOOK_URL=https://hooks.example.com/services/T000 RECON_REFRESH_SECONDS=
 Stops on Ctrl-C / SIGTERM with a graceful shutdown. With `--watch` the scheduler is cancelled first
 and a run already in flight is allowed to finish, so the exit never truncates a report.
 
+`RECON_RATE_LIMIT_PER_MINUTE=<n>` (or `server.rate_limit_per_minute`) budgets `/api/v1/*` per client
+address: `429` with `Retry-After` once spent, `RateLimit-Limit/-Remaining/-Reset` on every metered
+response. `/metrics`, `/healthz` and `/readyz` are never metered. Off by default; see
+[`API.md`](API.md#rate-limiting) for the header contract.
+
 ## `recon capture`
 
 Writes a ledger file from the token transfers a block range contains. Use it when there is no

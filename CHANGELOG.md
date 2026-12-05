@@ -7,6 +7,15 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- Rate limiting: `server.rate_limit_per_minute` (`RECON_RATE_LIMIT_PER_MINUTE`) spends `/api/v1/*`
+  requests from a token bucket per transport peer, so a refresh loop, a retrying script or a scanner
+  cannot eat the RPC budget an audit needs. Rejected requests are `429` with `Retry-After`; every
+  metered response carries `RateLimit-Limit` / `-Remaining` / `-Reset` so a client can pace itself
+  instead of collecting failures. `/metrics`, `/healthz` and `/readyz` are exempt — a scrape or probe
+  answering `429` reads as a dead service, and the scrape after an outage must still describe it. The
+  client table is bounded (4096 buckets, ten-minute idle expiry, least-recently-seen eviction) because
+  a public listener cannot let a spoofed address grow memory; the clock is injected, so the refill,
+  capacity cap and eviction paths are tested without sleeping. Off by default, `1..=600000`.
 - `recon doctor`: one pass over the wire and the ledger that answers "can this install audit?" —
   `eth_chainId` against `chain.chain_id`, `eth_blockNumber` round-trip, the token's `decimals()`
   against `chain.token_decimals`, the ledger parse (record count, duplicate claims), the listen

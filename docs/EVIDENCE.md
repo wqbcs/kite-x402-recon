@@ -871,6 +871,55 @@ the settlement token) — `decimals` and `symbol` narrow it down, but only the o
 list settles that; and the port probe only reports what this host can bind, not what a container
 network maps.
 
+## Rate limiting: a spent budget answers 429, a wait refills it (2026-12-05)
+
+Run against a real `serve` process (mock chain, fixture ledger) with a two-request budget, so the
+third call in the same minute has to be refused:
+
+```
+export RECON_CHAIN_MODE=mock RECON_RATE_LIMIT_PER_MINUTE=2 RECON_API_TOKEN=s3cret
+export RECON_RECEIVER=0x2222222222222222222222222222222222222222
+recon serve --bind 127.0.0.1:9098
+# INFO recon: per-client rate limit enabled for /api/v1 per_minute=2 max_clients=4096
+# INFO recon: serving read-only API addr=127.0.0.1:9098 mode="mock"
+```
+
+```
+GET /api/v1/reconcile   -> 200  ratelimit-limit: 2  ratelimit-remaining: 1  ratelimit-reset: 30
+GET /api/v1/reconcile   -> 200  ratelimit-limit: 2  ratelimit-remaining: 0  ratelimit-reset: 60
+GET /api/v1/reconcile   -> 429
+    ratelimit-limit: 2
+    ratelimit-remaining: 0
+    ratelimit-reset: 54
+    Retry-After: 24
+    body: rate limited: retry once the budget refills
+```
+
+A rejection does not take the service down with it — the probe and the scrape still answer, and no
+budget is advertised where none is spent:
+
+```
+GET /metrics   -> 200  (no RateLimit-* headers)
+GET /healthz   -> 200
+```
+
+And the refill is real, not a restart away (26s after the `429`, one token short of full):
+
+```
+GET /api/v1/reconcile   -> 200  ratelimit-remaining: 0  ratelimit-reset: 50
+```
+
+What it proves: the bucket is charged on the request path (`200` then `200` then `429` with a
+`Retry-After` consistent with `2/min`), the budget is visible before it is spent, the exemption list
+is three paths and not "everything unauthenticated", and the refill clock is wall-clock, since the
+third call succeeded after sleeping without touching the process.
+
+What it does **not** prove: behaviour behind a reverse proxy (every caller collapses into the proxy's
+address — the README says to rate limit at the proxy); fairness between many clients (the table
+evicts least-recently-seen, so a flood of spoofed addresses can evict a quiet client's bucket and
+that client gets a fresh budget — acceptable for abuse dampening, not for billing); and multiple
+instances (each keeps its own buckets, so N replicas mean N× the limit).
+
 
 
 - Fixtures are synthetic; no recorded mainnet/testnet settlement data ships with the repo.

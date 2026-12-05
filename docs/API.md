@@ -385,15 +385,40 @@ Differences from the window endpoint:
   verdict), so a script can move between the CLI and the API without remapping. The CLI reuses the
   same hash normalisation and ledger lookup in `src/lookup.rs` rather than reimplementing them.
 
+## Rate limiting
+
+With `server.rate_limit_per_minute` set, every `/api/v1/*` request spends a token from the bucket of
+its transport peer (one bucket per client address, 4096 buckets max, idle ones dropped after ten
+minutes). The limit is off by default.
+
+Every metered response — success or `429` — carries:
+
+| Header | Meaning |
+| --- | --- |
+| `RateLimit-Limit` | Requests per minute this bucket refills to. |
+| `RateLimit-Remaining` | Whole requests still available right now. |
+| `RateLimit-Reset` | Seconds until the bucket is full again. |
+
+A rejected request is `429` with `Retry-After` (seconds until one request fits), the same three
+headers with `RateLimit-Remaining: 0`, and a one-line body: `rate limited: retry once the budget
+refills`. It still increments `recon_http_requests_total{status="429"}`, so the rejection rate is
+visible next to the traffic that caused it.
+
+`/metrics`, `/healthz` and `/readyz` are never metered: a scrape or a probe that answers `429` reads
+as a dead service, not a busy one, and a refresh loop tripping the API is exactly what `/metrics` is
+there to show. Behind a reverse proxy every caller shares the proxy's bucket — rate limit at the
+proxy in that deployment.
+
 ## Errors
 
-All errors are JSON: `{"error": "<message>"}`.
+All errors are JSON: `{"error": "<message>"}` — except `429`, which is plain text.
 
 | Status | When |
 | --- | --- |
 | 400 | Invalid `at_block` (zero, non-numeric, ahead of the tip), unsupported `format`, or a `records` path segment that is not a 32-byte hash. |
 | 401 | Missing/invalid bearer token. |
 | 404 | `/api/v1/records/{transaction}`: the ledger was readable but carries no record with that hash. |
+| 429 | The client's per-minute budget is spent; `Retry-After` names the refill. |
 | 502 | Ledger read or chain RPC failed; message names the failing step. |
 | 504 | The request outlived `server.request_timeout_seconds` (both endpoints). |
 | 500 | Serialisation failure (should not happen; reported rather than panicking). |

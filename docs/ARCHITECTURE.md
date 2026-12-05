@@ -55,7 +55,9 @@ src/
   metrics.rs     Prometheus registry, counters/gauges for `/metrics`
   report.rs      text / json / markdown rendering + exit codes
   server.rs      axum router, bearer auth, AppState; `AppState::refresh` (request or schedule
-                 trigger, one window, one run), `watch_loop` for `serve --watch`
+                 trigger, one window, one run), `watch_loop` for `serve --watch`,
+                 `enforce_rate_limit` (per-peer budget on `/api/v1/*`, exempting probes)
+  rate_limit.rs  token bucket per client, injected clock for sleep-free tests, bounded client table
 fixtures/
   ledger.jsonl                 one record per outcome, synthetic
   chain_mock.json              matching receipts and transfers, synthetic

@@ -275,6 +275,28 @@ What to know before switching this on:
   `already_sent`; the next run produces its own pair with the current state, so a missed page is
   replaced by a fresh one rather than replayed.
 
+## Limiting API traffic
+
+One bearer token guards the API, so a dashboard refreshing in a loop or a scanner can spend the RPC
+budget the audit itself needs. `RECON_RATE_LIMIT_PER_MINUTE` (or `server.rate_limit_per_minute`) puts
+a per-client token bucket in front of `/api/v1/*`:
+
+```bash
+RECON_RATE_LIMIT_PER_MINUTE=120 RECON_API_TOKEN=… recon serve
+# INFO recon: per-client rate limit enabled for /api/v1 per_minute=120 max_clients=4096
+```
+
+- `429` with `Retry-After`, plus `RateLimit-Limit` / `-Remaining` / `-Reset` on every metered
+  response. A dashboard can render the remaining budget instead of discovering the limit.
+- `/metrics`, `/healthz` and `/readyz` are never metered: a scrape or probe answering `429` reads as a
+  dead service, and the scrape after an outage must still describe it.
+- The bucket is keyed on the transport peer. Behind a reverse proxy every caller collapses into the
+  proxy's address — rate limit at the proxy there, or all clients share one bucket.
+- Bounded: 4096 client buckets, ten-minute idle expiry, least-recently-seen eviction. The budget is
+  read at startup, so changing it means a restart.
+- `recon_http_requests_total{status="429"}` counts rejections, so "is the limit too tight" is a
+  scrape away rather than a guess.
+
 ## Failure modes
 
 | Symptom | Cause | Action |

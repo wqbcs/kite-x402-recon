@@ -106,12 +106,13 @@ Evidence supplied for registration review:
 | 2026-12-03 | `e2c4e2d` | flip alerts: `server.webhook_url` pushes a run pair's flips (Slack/Discord-compatible `text` plus structured events), every `flipped` record and an `appeared` one only when it already reads mismatched/failed/unknown, detached from the response, bounded retries, once per pair, https-unless-loopback guard; `recon_alerts_total{result}` on `/metrics`; 138-test count |
 | 2026-12-04 | `27b6562` | `server.watch` / `serve --watch` / `RECON_WATCH`: reconcile every `refresh_seconds` with no request behind it, sharing the window and its single-flight lock with the request path (a tick always reconciles, polls are deduplicated), backoff `period × 2^n` capped at five minutes, cancelled through the graceful-shutdown signal with an in-flight run allowed to finish; `recon_scheduled_runs_total` / `recon_scheduled_failures_total`; 145-test count |
 | 2026-12-04 | `5c891bb` | `recon doctor`: one pass over `eth_chainId`, `eth_blockNumber`, the token's `decimals()`/`symbol()`, the ledger parse, the listen address, the token policy and the alert wiring; every warn/fail names the fix, `skip` never reads as a pass, exit 0/1/2 (healthy / warnings / a check failed) with `--format json` repeating `exit_code` for a CI gate; `ChainClient::remote_chain_id` with a fixture-safe default; 158-test count |
+| 2026-12-05 | `04cb4ca` | per-client rate limiting: `server.rate_limit_per_minute` (`RECON_RATE_LIMIT_PER_MINUTE`) spends `/api/v1/*` from a token bucket keyed on the transport peer, `429` + `Retry-After` plus `RateLimit-Limit/-Remaining/-Reset` on every metered response, probes and `/metrics` exempt, bounded client table (4096, ten-minute idle expiry, LRU eviction), injected clock so refill/cap/eviction are tested without sleeping; `src/rate_limit.rs` + the router middleware; 167-test count |
 
 ## 4. Test, build and lint results
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Tests | `cargo test --all-targets` | 158 passed (93 unit, 6 capture CLI, 5 doctor CLI, 9 scan CLI, 13 inspect CLI, 32 HTTP), 0 failed |
+| Tests | `cargo test --all-targets` | 167 passed (100 unit, 6 capture CLI, 5 doctor CLI, 9 scan CLI, 13 inspect CLI, 34 HTTP), 0 failed |
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
 | Format | `cargo fmt --all --check` | clean |
 | Docs | `cargo doc --no-deps` | no warnings |
@@ -135,6 +136,17 @@ cargo run -- --config recon.example.toml scan --format csv --out report.csv
 
 Flip alerts need a receiver; any loopback HTTP endpoint that answers `200` works. `EVIDENCE.md`
 records the exact commands, the delivered body and the counter movement from a real `serve` run.
+
+A budgeted instance refuses the third call in a minute instead of hiding the limit:
+
+```bash
+RECON_CHAIN_MODE=mock RECON_RATE_LIMIT_PER_MINUTE=2 RECON_API_TOKEN=s3cret \
+RECON_RECEIVER=0x2222222222222222222222222222222222222222 cargo run -- serve --bind 127.0.0.1:9098
+curl -si -H "Authorization: Bearer s3cret" localhost:9098/api/v1/reconcile | grep -i ratelimit  # remaining: 1
+curl -si -H "Authorization: Bearer s3cret" localhost:9098/api/v1/reconcile | grep -i ratelimit  # remaining: 0
+curl -si -H "Authorization: Bearer s3cret" localhost:9098/api/v1/reconcile | head -1            # 429 + Retry-After
+curl -si -H "Authorization: Bearer s3cret" localhost:9098/metrics | head -1                     # 200, never metered
+```
 
 Real Kite testnet (2026-11-22, tip `22045329`):
 
