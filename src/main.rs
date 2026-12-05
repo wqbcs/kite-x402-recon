@@ -879,6 +879,15 @@ async fn serve(
         },
         None => None,
     };
+    let rate_limit = config.server.rate_limit_per_minute.and_then(|per_minute| {
+        let limiter = kite_x402_recon::rate_limit::RateLimiter::new(per_minute)?;
+        tracing::info!(
+            per_minute,
+            max_clients = kite_x402_recon::rate_limit::DEFAULT_MAX_CLIENTS,
+            "per-client rate limit enabled for /api/v1"
+        );
+        Some(std::sync::Arc::new(limiter))
+    });
     let state = AppState {
         reconciler: std::sync::Arc::new(reconciler_from_config(config, chain)),
         ledger,
@@ -890,6 +899,7 @@ async fn serve(
         history: kite_x402_recon::changes::RunHistory::new(config.server.change_history as usize),
         metrics: std::sync::Arc::new(metrics),
         alerts,
+        rate_limit,
     };
     let bind = bind.unwrap_or_else(|| config.server.bind.clone());
     let listener = match tokio::net::TcpListener::bind(&bind).await {
@@ -922,14 +932,19 @@ async fn serve(
         None
     };
     tracing::info!(addr = %bind, mode = mode_label(config), "serving read-only API");
-    let served = axum::serve(listener, router(state))
-        .with_graceful_shutdown(async move {
-            shutdown().await;
-            // The scheduler owns no listener, so it stops with the server rather
-            // than outliving it: signal first, then let the run in flight finish.
-            let _ = stop_tx.send(true);
-        })
-        .await;
+    // The peer address is what the rate limit is keyed on, so it has to reach
+    // the router: `axum::serve` only attaches `ConnectInfo` when asked for it.
+    let served = axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown().await;
+        // The scheduler owns no listener, so it stops with the server rather
+        // than outliving it: signal first, then let the run in flight finish.
+        let _ = stop_tx.send(true);
+    })
+    .await;
     if let Some(scheduler) = scheduler {
         // A run already in flight holds the window lock and is allowed to finish;
         // this await is what keeps the process from exiting under it.

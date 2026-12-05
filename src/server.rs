@@ -2,9 +2,11 @@
 //! mutates anything and runs the same reconciler as the CLI.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Instant;
 
-use axum::extract::{MatchedPath, Query, State};
+use axum::extract::{ConnectInfo, MatchedPath, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -37,6 +39,8 @@ pub struct AppState {
     /// Where flips are pushed. `None` means alerting is off, which is the
     /// default: a read-only reconciler must not post anywhere until told to.
     pub alerts: Option<Arc<crate::alerts::AlertNotifier>>,
+    /// Per-peer request budget for `/api/v1/*`. `None` keeps the API unmetered.
+    pub rate_limit: Option<Arc<crate::rate_limit::RateLimiter>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -48,6 +52,10 @@ impl std::fmt::Debug for AppState {
             .field("mode", &self.mode)
             .field("refresh_seconds", &self.refresh_seconds)
             .field("alerts", &self.alerts.is_some())
+            .field(
+                "rate_limit",
+                &self.rate_limit.as_ref().map(|limiter| limiter.limit()),
+            )
             .finish()
     }
 }
@@ -288,6 +296,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/reconcile", get(reconcile))
         .route("/api/v1/records/{transaction}", get(record_lookup))
         .route("/api/v1/changes", get(changes))
+        // Innermost first: a `429` produced here still passes through the
+        // counter below, so `recon_http_requests_total{status="429"}` sees it.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            enforce_rate_limit,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             count_request,
@@ -315,6 +329,92 @@ async fn count_request(
         .metrics
         .observe_http(&endpoint, response.status().as_u16());
     response
+}
+
+/// Charge one request against the caller's per-minute budget.
+///
+/// Only `/api/v1/*` is metered. `/metrics`, `/healthz` and `/readyz` are
+/// exempt: a scrape or a probe that answers `429` reads as a dead service
+/// rather than a busy one, and a refresh loop that trips the API is exactly
+/// what `/metrics` is there to show.
+///
+/// The client is the transport peer. The API has one bearer token, so the
+/// token cannot say *who* spent the budget; without a peer address (an
+/// in-process router call) every such request shares one bucket instead of
+/// skipping the limit.
+async fn enforce_rate_limit(
+    State(state): State<AppState>,
+    request: axum::http::Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    let Some(limiter) = state.rate_limit.clone() else {
+        return next.run(request).await;
+    };
+    let limited = request
+        .extensions()
+        .get::<MatchedPath>()
+        .is_some_and(|matched| matched.as_str().starts_with("/api/v1/"));
+    if !limited {
+        return next.run(request).await;
+    }
+    let key = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| crate::rate_limit::ClientKey::Peer(info.0.ip()))
+        .unwrap_or(crate::rate_limit::ClientKey::Unidentified);
+    match limiter.acquire(key, Instant::now()) {
+        crate::rate_limit::Decision::Allowed {
+            remaining,
+            reset_seconds,
+        } => {
+            let mut response = next.run(request).await;
+            insert_budget_headers(
+                response.headers_mut(),
+                limiter.limit(),
+                remaining,
+                reset_seconds,
+            );
+            response
+        }
+        crate::rate_limit::Decision::Rejected {
+            retry_after_seconds,
+            reset_seconds,
+        } => {
+            tracing::warn!(
+                retry_after_seconds,
+                limit_per_minute = limiter.limit(),
+                "request rejected by the per-client rate limit"
+            );
+            let mut response = (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate limited: retry once the budget refills\n",
+            )
+                .into_response();
+            insert_budget_headers(response.headers_mut(), limiter.limit(), 0, reset_seconds);
+            if let Ok(value) = header::HeaderValue::from_str(&retry_after_seconds.to_string()) {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+            response
+        }
+    }
+}
+
+/// `RateLimit-Limit`, `-Remaining` and `-Reset` (seconds until the bucket is
+/// full again), so a caller can pace itself instead of discovering the limit
+/// by collecting `429`s.
+fn insert_budget_headers(headers: &mut HeaderMap, limit: u64, remaining: u64, reset: u64) {
+    for (name, value) in [
+        (header::HeaderName::from_static("ratelimit-limit"), limit),
+        (
+            header::HeaderName::from_static("ratelimit-remaining"),
+            remaining,
+        ),
+        (header::HeaderName::from_static("ratelimit-reset"), reset),
+    ] {
+        if let Ok(value) = header::HeaderValue::from_str(&value.to_string()) {
+            headers.insert(name, value);
+        }
+    }
 }
 
 /// Prometheus text exposition for this process.

@@ -154,6 +154,11 @@ pub struct ServerConfig {
     /// Off by default: a read-only service must not spend an RPC read per window
     /// until an operator asks it to.
     pub watch: bool,
+    /// Requests per minute allowed per transport peer on `/api/v1/*`. `None`
+    /// (the default) keeps the historic unmetered behaviour; `/metrics`,
+    /// `/healthz` and `/readyz` are never limited, because a scrape or a probe
+    /// that 429s looks like a dead service rather than a busy one.
+    pub rate_limit_per_minute: Option<u32>,
 }
 
 impl Default for ServerConfig {
@@ -168,6 +173,7 @@ impl Default for ServerConfig {
             webhook_max_attempts: crate::alerts::DEFAULT_MAX_ATTEMPTS,
             webhook_timeout_seconds: crate::alerts::DEFAULT_TIMEOUT_SECONDS,
             watch: false,
+            rate_limit_per_minute: None,
         }
     }
 }
@@ -320,6 +326,11 @@ impl Config {
                 .parse()
                 .map_err(|_| ReconError::Config("RECON_WATCH must be true or false".into()))?;
         }
+        if let Some(value) = env("RECON_RATE_LIMIT_PER_MINUTE") {
+            self.server.rate_limit_per_minute = Some(value.parse().map_err(|_| {
+                ReconError::Config("RECON_RATE_LIMIT_PER_MINUTE must be an integer".into())
+            })?);
+        }
         Ok(())
     }
 
@@ -405,6 +416,13 @@ impl Config {
             ));
         }
         require_webhook_url(&self.server.webhook_url)?;
+        if let Some(limit) = self.server.rate_limit_per_minute {
+            if !(1..=600_000).contains(&limit) {
+                return Err(ReconError::Config(
+                    "server.rate_limit_per_minute must be 1..=600000, or omitted to disable".into(),
+                ));
+            }
+        }
         if self.server.bind.trim().is_empty() {
             return Err(ReconError::Config("server.bind is required".into()));
         }

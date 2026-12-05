@@ -69,6 +69,7 @@ fn state_with_ledger(token: Option<&str>, ledger_path: &str) -> AppState {
         history: Default::default(),
         metrics: Arc::new(test_metrics()),
         alerts: None,
+        rate_limit: None,
     }
 }
 
@@ -1438,5 +1439,130 @@ async fn wait_for_scrape_async(metrics: &Metrics, done: impl Fn(&str) -> bool) {
             "condition never met: {text}"
         );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+// ===========================================================================
+// per-client rate limiting
+// ===========================================================================
+
+/// Send one request that looks like it arrived over TCP from `peer`.
+///
+/// The router reads the peer from `ConnectInfo`, which `axum::serve` attaches;
+/// an in-process call has to attach it itself or every request would share the
+/// "unidentified" bucket.
+fn request_from_peer(
+    app: axum::Router,
+    path: &str,
+    peer: std::net::SocketAddr,
+) -> std::result::Result<(StatusCode, axum::http::HeaderMap), String> {
+    let mut request = Request::builder()
+        .uri(path)
+        .header("authorization", "Bearer s3cret")
+        .body(Body::empty())
+        .map_err(|e| e.to_string())?;
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(peer));
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = runtime
+        .block_on(async move { app.oneshot(request).await })
+        .map_err(|e| e.to_string())?;
+    Ok((response.status(), response.headers().clone()))
+}
+
+fn limiter(per_minute: u32) -> Arc<kite_x402_recon::rate_limit::RateLimiter> {
+    let limiter = kite_x402_recon::rate_limit::RateLimiter::with_limits(
+        per_minute,
+        8,
+        std::time::Duration::from_secs(600),
+    );
+    match limiter {
+        Some(limiter) => Arc::new(limiter),
+        None => panic!("limiter must build for {per_minute}/min"),
+    }
+}
+
+#[test]
+fn api_calls_are_budgeted_per_peer_and_advertise_the_budget() {
+    let mut base = state(Some("s3cret"));
+    base.rate_limit = Some(limiter(2));
+    let app = router(base);
+    let peer = match "203.0.113.7:4000".parse::<std::net::SocketAddr>() {
+        Ok(peer) => peer,
+        Err(e) => panic!("peer: {e}"),
+    };
+    let other = match "203.0.113.8:4000".parse::<std::net::SocketAddr>() {
+        Ok(other) => other,
+        Err(e) => panic!("peer: {e}"),
+    };
+
+    for expected_remaining in ["1", "0"] {
+        let (status, headers) = match request_from_peer(app.clone(), "/api/v1/reconcile", peer) {
+            Ok(response) => response,
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["ratelimit-limit"], "2");
+        assert_eq!(headers["ratelimit-remaining"], expected_remaining);
+        assert!(
+            headers.contains_key("ratelimit-reset"),
+            "a caller must learn when the budget refills"
+        );
+    }
+
+    let (status, headers) = match request_from_peer(app.clone(), "/api/v1/reconcile", peer) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(headers["ratelimit-remaining"], "0");
+    let retry_after = headers
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    assert!(
+        retry_after.is_some_and(|seconds| (1..=60).contains(&seconds)),
+        "retry-after must name the refill, got {retry_after:?}"
+    );
+
+    // The budget is per peer, not global: another client still gets through.
+    let (status, _) = match request_from_peer(app.clone(), "/api/v1/reconcile", other) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[test]
+fn probes_and_metrics_are_never_rate_limited() {
+    // A scrape or probe that answers 429 reads as a dead service rather than a
+    // busy one, and the dashboard refreshing the API is what /metrics reports.
+    let mut base = state(Some("s3cret"));
+    base.rate_limit = Some(limiter(1));
+    let app = router(base);
+    let peer = match "203.0.113.9:4000".parse::<std::net::SocketAddr>() {
+        Ok(peer) => peer,
+        Err(e) => panic!("peer: {e}"),
+    };
+    let (status, _) = match request_from_peer(app.clone(), "/api/v1/reconcile", peer) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(status, StatusCode::OK, "the one budgeted call is allowed");
+    for path in ["/metrics", "/healthz", "/readyz"] {
+        let (status, headers) = match request_from_peer(app.clone(), path, peer) {
+            Ok(response) => response,
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(status, StatusCode::OK, "{path} must stay open");
+        assert!(
+            !headers.contains_key("ratelimit-limit"),
+            "{path} is not metered and must not advertise a budget"
+        );
     }
 }

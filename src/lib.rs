@@ -16,6 +16,7 @@ pub mod lookup;
 pub mod metrics;
 pub mod mock;
 pub mod model;
+pub mod rate_limit;
 pub mod reconcile;
 pub mod report;
 pub mod server;
