@@ -145,6 +145,22 @@ Failures:
 `504` is deliberate rather than `502`: the inputs are not known to be broken, the service just could
 not finish reading them. Nothing is cached on that path, so the next poll tries again.
 
+Every JSON report also carries a `fingerprint` member and the same value in `X-Recon-Fingerprint`:
+`sha256:` followed by the SHA-256 of the report with that member removed, serialised compactly
+with sorted keys. It is the document's identity — two files with the same digest are the same
+evidence, and changing one byte anywhere (a verdict, the receiver, the window, `run_id`) changes it.
+It is an integrity check, not a signature: there is no key, so it proves the document was not
+altered, not who produced it. `format=csv` carries no fingerprint; CSV is a spreadsheet export, and
+adding a column would break consumers that read the header row.
+
+```python
+import hashlib, json
+doc = json.load(open("report.json"))
+claimed = doc.pop("fingerprint")
+canonical = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+print(claimed == "sha256:" + hashlib.sha256(canonical.encode()).hexdigest())
+```
+
 ```json
 {
   "mode": "mock",
@@ -155,6 +171,7 @@ not finish reading them. Nothing is cached on that path, so the next poll tries 
   "window_minutes": 60,
   "chain_tip": 1000,
   "anchored": false,
+  "fingerprint": "sha256:0e7d21…c91f",
   "search": { "from_block": 700, "to_block": 1000, "lookback_blocks": 300, "block_seconds": 12 },
   "summary": {
     "total": 7, "matched": 2, "pending": 1, "mismatched": 1,
@@ -188,6 +205,9 @@ not finish reading them. Nothing is cached on that path, so the next poll tries 
 Field notes:
 
 - `mode` is always present; `mock` means the numbers came from a fixture, never from a chain.
+- `fingerprint` covers every other member, so it is also the field that proves the rest of the
+  document is intact. Verify it with the snippet above rather than trusting the header: the header
+  is convenient, the body is the evidence.
 - `receiver` is the address the verdicts were taken against, normalized to lowercase. It has to
   travel with the report: a "paid to the wrong address" finding is only meaningful relative to an
   expected address, and two runs with different receivers otherwise look identical.

@@ -107,16 +107,17 @@ Evidence supplied for registration review:
 | 2026-12-04 | `27b6562` | `server.watch` / `serve --watch` / `RECON_WATCH`: reconcile every `refresh_seconds` with no request behind it, sharing the window and its single-flight lock with the request path (a tick always reconciles, polls are deduplicated), backoff `period × 2^n` capped at five minutes, cancelled through the graceful-shutdown signal with an in-flight run allowed to finish; `recon_scheduled_runs_total` / `recon_scheduled_failures_total`; 145-test count |
 | 2026-12-04 | `5c891bb` | `recon doctor`: one pass over `eth_chainId`, `eth_blockNumber`, the token's `decimals()`/`symbol()`, the ledger parse, the listen address, the token policy and the alert wiring; every warn/fail names the fix, `skip` never reads as a pass, exit 0/1/2 (healthy / warnings / a check failed) with `--format json` repeating `exit_code` for a CI gate; `ChainClient::remote_chain_id` with a fixture-safe default; 158-test count |
 | 2026-12-05 | `04cb4ca` | per-client rate limiting: `server.rate_limit_per_minute` (`RECON_RATE_LIMIT_PER_MINUTE`) spends `/api/v1/*` from a token bucket keyed on the transport peer, `429` + `Retry-After` plus `RateLimit-Limit/-Remaining/-Reset` on every metered response, probes and `/metrics` exempt, bounded client table (4096, ten-minute idle expiry, LRU eviction), injected clock so refill/cap/eviction are tested without sleeping; `src/rate_limit.rs` + the router middleware; 167-test count |
+| 2026-12-06 | `c65bf0e` | report fingerprint: every JSON report carries `fingerprint` (`sha256:` of the document without that member, keys sorted, compact) and `serve` repeats it in `X-Recon-Fingerprint`; SHA-256 implemented in-tree against the published vectors and the padding boundaries, a strip-and-recompute test plus an HTTP case that checks body and header agree, so a saved audit verifies with `python` and no recon; `text`/`markdown`/`csv`/`inspect` untouched; 172-test count |
 
 ## 4. Test, build and lint results
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Tests | `cargo test --all-targets` | 167 passed (100 unit, 6 capture CLI, 5 doctor CLI, 9 scan CLI, 13 inspect CLI, 34 HTTP), 0 failed |
+| Tests | `cargo test --all-targets` | 172 passed (104 unit, 6 capture CLI, 5 doctor CLI, 9 scan CLI, 13 inspect CLI, 35 HTTP), 0 failed |
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
 | Format | `cargo fmt --all --check` | clean |
 | Docs | `cargo doc --no-deps` | no warnings |
-| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `71ba3ba` (doctor, its docs and the 158-test count): <https://github.com/wqbcs/kite-x402-recon/actions/runs/47248676866> |
+| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `c65bf0e` (fingerprint, its docs and the 172-test count): <https://github.com/wqbcs/kite-x402-recon/actions/runs/47613917247> |
 
 ## 5. Runnable demonstration
 
@@ -132,6 +133,16 @@ The same verdicts as spreadsheet rows (one row per record, one per orphan):
 ```bash
 cargo run -- --config recon.example.toml scan --format csv --out report.csv
 # report.csv: 9 lines (header + 7 records + 1 orphan); comma-bearing reasons are quoted
+```
+
+The JSON report names itself, and the name can be checked without recon:
+
+```bash
+cargo run -- --config recon.example.toml scan --format json --out report.json
+jq -r .fingerprint report.json          # sha256:776444f0…e85df3d
+python -c "import json,hashlib;d=json.load(open('report.json'));f=d.pop('fingerprint');\
+print(f=='sha256:'+hashlib.sha256(json.dumps(d,sort_keys=True,separators=(',',':'),\
+ensure_ascii=False).encode()).hexdigest())"   # True
 ```
 
 Flip alerts need a receiver; any loopback HTTP endpoint that answers `200` works. `EVIDENCE.md`

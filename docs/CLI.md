@@ -59,6 +59,13 @@ tip; the pair is cached per tip, so `serve` does not repeat it per request. Set
 `RECON_ALIGN_WINDOW=false` if that call is rate-limited, but then set `search_lookback_blocks`
 from a measured `block_seconds` yourself.
 
+`--format json` emits one document per run with a top-level `fingerprint` member: `sha256:` plus the
+SHA-256 of the same document without that member, serialised compactly with sorted keys. It names the
+evidence, so two saved reports can be compared by digest instead of by reading them, and any edit to
+a saved file is detectable with a one-line `python`/`jq` check. It is an integrity check, not a
+signature — no key is involved. `text`, `markdown` and `csv` are human/spreadsheet renderings and
+carry no fingerprint.
+
 Examples:
 
 ```bash
@@ -67,6 +74,10 @@ recon --config recon.toml scan
 
 # Machine-readable, pipe into jq
 recon --config recon.toml scan --format json | jq '.summary'
+
+# Keep the evidence identity, then verify it later without recon
+recon --config recon.toml scan --format json --out report.json > /dev/null
+jq -r .fingerprint report.json   # sha256:…
 
 # Markdown table for an issue or a submission record
 recon --config recon.toml scan --format markdown --out report.md

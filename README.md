@@ -50,6 +50,12 @@ Per record outcome:
 Plus **orphans**: transfers to your receiver in the window that no ledger record claims — the
 classic "money arrived but the gateway lost the invoice" case.
 
+Every JSON report carries a **fingerprint** (`sha256:` of the report without that member, keys
+sorted) in the body and in `X-Recon-Fingerprint`, so a saved audit has an identity: two reports are
+the same evidence exactly when the digests match, and verifying one needs nothing but a SHA-256. It
+detects edits; it is not a signature, since no key is involved. See
+[`docs/API.md`](docs/API.md#get-apiv1reconcile) for the four-line check.
+
 And **duplicate claims**: two ledger records pointing at the same transaction hash. One transfer
 cannot pay two invoices; the second record is reported as `unknown` with a reason naming the first
 claim, and `summary.duplicates` counts it.

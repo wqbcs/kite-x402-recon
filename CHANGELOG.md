@@ -7,6 +7,18 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- Report fingerprint: every JSON report (CLI `--format json`, `GET /api/v1/reconcile`, cache hits and
+  `at_block` replays alike) carries a top-level `fingerprint` — `sha256:` plus the SHA-256 of the same
+  document with that member removed, serialised compactly with keys sorted — and `serve` repeats it
+  in `X-Recon-Fingerprint`. A saved audit therefore has an identity that a third party can check with
+  any SHA-256 implementation and four lines of `python`, without this binary, and two reports are the
+  same evidence exactly when their digests match. Any edit — one verdict, the receiver, the window,
+  `run_id` — changes the digest, so a report that was touched after the fact no longer verifies. It is
+  an integrity check, not a signature: with no key, a forged report can carry a matching digest, and
+  the docs say so rather than implying more. The hash is implemented in-tree (FIPS 180-4, checked
+  against the published vectors and the 55/56/63/64-byte padding boundaries) to keep the dependency
+  set unchanged. `text`, `markdown` and `csv` are unchanged and carry no fingerprint; `inspect`
+  output stays byte-identical.
 - Rate limiting: `server.rate_limit_per_minute` (`RECON_RATE_LIMIT_PER_MINUTE`) spends `/api/v1/*`
   requests from a token bucket per transport peer, so a refresh loop, a retrying script or a scanner
   cannot eat the RPC budget an audit needs. Rejected requests are `429` with `Retry-After`; every

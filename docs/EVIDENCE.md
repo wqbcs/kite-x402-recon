@@ -871,7 +871,56 @@ the settlement token) — `decimals` and `symbol` narrow it down, but only the o
 list settles that; and the port probe only reports what this host can bind, not what a container
 network maps.
 
+## Report fingerprint: the same evidence verifies without recon (2026-12-06)
+
+Mock chain and fixture ledger, both surfaces, and the check run by `python` alone — no recon in the
+loop. The CLI report:
+
+```
+recon --config recon.toml scan --format json
+# INFO recon: scan finished total=7 matched=2 pending=1 mismatched=1 failed=1 orphans=1 exit_code=1
+# "fingerprint": "sha256:776444f0b4cbaea48929379d695de6f73178250e84c7cee6f7babb4c2e85df3d"
+```
+
+The same file, verified by hashing it:
+
+```
+$ python - <<'PY'
+import json, hashlib
+doc = json.load(open("report.json"))
+claimed = doc.pop("fingerprint")
+canonical = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+print(claimed, "sha256:" + hashlib.sha256(canonical.encode()).hexdigest())
+PY
+sha256:776444f0…e85df3d sha256:776444f0…e85df3d
+```
+
+Through `serve`, the digest is also a header, and it names the body it came with:
+
+```
+GET /api/v1/reconcile -> 200
+    x-recon-cache: miss
+    x-recon-fingerprint: sha256:0e7d212f044e8d5de7450f9909b877d45f8d87659326cf6afb4f1fcc4a84c91f
+body fingerprint:          sha256:0e7d212f044e8d5de7450f9909b877d45f8d87659326cf6afb4f1fcc4a84c91f
+```
+
+The two digests differ, and that is the point: the CLI run and the server run cover different tips
+(`scan` reads the tip itself, `serve` read it at startup), and `chain_tip` is inside the hash.
+
+What it proves: the digest is a function of the whole document and nothing else — recomputable from
+a saved file by any tool with a SHA-256 primitive, stable across processes, and different for reports
+that differ in one verdict, one receiver, one window or one `run_id`. A saved report can be handed to
+someone else with one `sha256:` line and checked without this binary.
+
+What it does **not** prove: authorship. There is no key, so anyone can edit a report and recompute a
+matching digest; the fingerprint detects accidental or careless changes and lets two reports be
+compared by identity, it is not a seal. `csv`, `text` and `markdown` carry no fingerprint, by design —
+they are renderings for humans and spreadsheets, and a fingerprint column/line would break consumers
+that read them by position. `inspect` is deliberately untouched: its single-hash output stays
+byte-identical to what earlier releases emitted.
+
 ## Rate limiting: a spent budget answers 429, a wait refills it (2026-12-05)
+
 
 Run against a real `serve` process (mock chain, fixture ledger) with a two-request budget, so the
 third call in the same minute has to be refused:
