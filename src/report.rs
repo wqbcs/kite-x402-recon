@@ -7,8 +7,18 @@ use crate::error::Result;
 use crate::model::{Outcome, RecordAnswer, Report};
 
 /// Pretty JSON, the canonical machine-readable form.
+///
+/// The document carries a `fingerprint` of itself (see
+/// [`crate::fingerprint`]); [`to_json_with_fingerprint`] returns both so a
+/// caller can also put it in a header without serialising twice.
 pub fn to_json(report: &Report) -> Result<String> {
-    Ok(serde_json::to_string_pretty(report)?)
+    Ok(to_json_with_fingerprint(report)?.0)
+}
+
+/// Pretty JSON plus the fingerprint it embeds.
+pub fn to_json_with_fingerprint(report: &Report) -> Result<(String, String)> {
+    let (document, fingerprint) = crate::fingerprint::document(report)?;
+    Ok((serde_json::to_string_pretty(&document)?, fingerprint))
 }
 
 /// One line per finding, suitable for a terminal or a CI log.

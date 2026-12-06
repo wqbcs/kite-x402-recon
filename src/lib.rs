@@ -11,6 +11,7 @@ pub mod changes;
 pub mod config;
 pub mod doctor;
 pub mod error;
+pub mod fingerprint;
 pub mod ledger;
 pub mod lookup;
 pub mod metrics;

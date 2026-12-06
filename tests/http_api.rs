@@ -173,6 +173,48 @@ fn reconcile_returns_the_same_summary_as_the_cli() {
 }
 
 #[test]
+fn a_report_carries_a_fingerprint_that_recomputes_from_its_own_body() {
+    let app = router(state(Some("s3cret")));
+    let response = match blocking_request_raw(app, "/api/v1/reconcile", Some("s3cret")) {
+        Ok(response) => response,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(response.0, StatusCode::OK);
+    let text = String::from_utf8(response.2).unwrap_or_else(|e| panic!("utf8: {e}"));
+    let mut body: Value = match serde_json::from_str(&text) {
+        Ok(value) => value,
+        Err(e) => panic!("json: {e}"),
+    };
+    let claimed = match body.get("fingerprint").and_then(Value::as_str) {
+        Some(value) => value.to_string(),
+        None => panic!("no fingerprint in {text}"),
+    };
+    assert_eq!(
+        response
+            .1
+            .get("x-recon-fingerprint")
+            .and_then(|v| v.to_str().ok()),
+        Some(claimed.as_str()),
+        "header must name the same digest as the body"
+    );
+    // A third party strips the member and hashes the canonical compact form;
+    // that is the whole verification story for the document.
+    if let Some(object) = body.as_object_mut() {
+        object.remove("fingerprint");
+    } else {
+        panic!("report is not an object");
+    }
+    let canonical = match serde_json::to_string(&body) {
+        Ok(text) => text,
+        Err(e) => panic!("canonical json: {e}"),
+    };
+    assert_eq!(
+        kite_x402_recon::fingerprint::sha256_hex(canonical.as_bytes()),
+        claimed
+    );
+}
+
+#[test]
 fn at_block_serves_a_replayed_window() {
     let app = router(state(Some("s3cret")));
     let response = match blocking_request(app, "/api/v1/reconcile?at_block=900", Some("s3cret")) {

@@ -765,14 +765,16 @@ fn report_response(
     format: OutputFormat,
     cache_state: CacheState,
 ) -> Response {
-    let (content_type, body, disposition) = match format {
-        OutputFormat::Json => (
-            "application/json",
-            crate::report::to_json(report).unwrap_or_else(|e| {
-                json!({ "error": format!("failed to serialise report: {e}") }).to_string()
-            }),
-            None,
-        ),
+    let (content_type, body, disposition, fingerprint) = match format {
+        OutputFormat::Json => match crate::report::to_json_with_fingerprint(report) {
+            Ok((body, fingerprint)) => ("application/json", body, None, Some(fingerprint)),
+            Err(e) => (
+                "application/json",
+                json!({ "error": format!("failed to serialise report: {e}") }).to_string(),
+                None,
+                None,
+            ),
+        },
         OutputFormat::Csv => (
             "text/csv; charset=utf-8",
             crate::report::to_csv(report),
@@ -780,9 +782,17 @@ fn report_response(
                 "attachment; filename=\"reconcile-{}-{}.csv\"",
                 report.search.from_block, report.search.to_block
             )),
+            None,
         ),
     };
     let mut response = (StatusCode::OK, body).into_response();
+    // The fingerprint is also in the body; the header lets a shell client keep it
+    // (and hand it to someone else) without parsing JSON.
+    if let Some(fingerprint) = fingerprint {
+        if let Ok(value) = header::HeaderValue::from_str(&fingerprint) {
+            response.headers_mut().insert(FINGERPRINT_HEADER, value);
+        }
+    }
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         header::HeaderValue::from_static(content_type),
@@ -814,6 +824,10 @@ pub const RUN_HEADER: &str = "X-Recon-Run";
 
 /// Response header naming whether the report came from the refresh cache.
 pub const CACHE_STATE_HEADER: &str = "X-Recon-Cache";
+
+/// Response header carrying the report's own `fingerprint`, so a shell client
+/// can record the evidence identity without parsing the body.
+pub const FINGERPRINT_HEADER: &str = "X-Recon-Fingerprint";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum OutputFormat {
