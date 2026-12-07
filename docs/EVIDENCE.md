@@ -971,7 +971,68 @@ instances (each keeps its own buckets, so N replicas mean N× the limit).
 
 
 
-- Fixtures are synthetic; no recorded mainnet/testnet settlement data ships with the repo.
+## Paged capture: a full page is split, a full block is refused (2026-12-07)
+
+Mock chain, fixture transfers at blocks 990, 995 (two) and 999. First, the ordinary path — one page
+of 500 holds the whole window, so nothing is split and nothing is guessed:
+
+```
+recon --config recon.example.toml capture --from-block 900 --to-block 1000 --out ledger.jsonl
+mode=mock chain_id=2368 blocks=900..1000 receiver=0x2222…2222 records=4 out=ledger.jsonl
+# INFO recon: ledger captured records=4 queries=1 splits=0 path=… from_block=900 to_block=1000 start_block=900
+```
+
+Now the same window with a two-transfer page. Block 995 holds two transfers, so no split can ever
+read it completely — the run says so instead of writing three of four records:
+
+```
+recon --config recon.example.toml capture --from-block 900 --to-block 1000 --chunk-limit 2 --out split.jsonl
+# WARN capture query came back full; splitting the block range from_block=900 to_block=1000 limit=2
+# WARN capture query came back full; splitting the block range from_block=951 to_block=1000 limit=2
+# WARN capture query came back full; splitting the block range from_block=976 to_block=1000 limit=2
+# WARN capture query came back full; splitting the block range from_block=989 to_block=1000 limit=2
+# WARN capture query came back full; splitting the block range from_block=995 to_block=1000 limit=2
+# WARN capture query came back full; splitting the block range from_block=995 to_block=997 limit=2
+# WARN capture query came back full; splitting the block range from_block=995 to_block=996 limit=2
+# ERROR capture cannot be complete: block 995 alone returned 2 transfers, its query limit;
+#       raise --chunk-limit or capture that block by a narrower filter
+exit=66
+```
+
+What survived is exactly what was proven (seven halvings, one block stored, then a refusal), and the
+checkpoint names the gap:
+
+```
+partial.jsonl          1 line   (block 990, id 0x1111111111111111111111111111111111111111111111111111111111111111)
+partial.checkpoint.json
+{"version":1,"chain_id":2368,"token":"0x3333…3333","receiver":"0x2222…2222",
+ "from_block":900,"to_block":1000,"limit":2,"next_block":995,"records":1}
+```
+
+The remedy the error names — widen the page, resume — finishes the window without re-reading the
+block that was already stored, and without duplicating its id:
+
+```
+recon --config recon.example.toml capture --from-block 900 --to-block 1000 --chunk-limit 4 --resume --out split.jsonl
+mode=mock chain_id=2368 blocks=900..1000 receiver=0x2222…2222 records=4 out=split.jsonl
+# INFO recon: ledger captured records=4 queries=1 splits=0 path=… from_block=900 to_block=1000 start_block=995
+split.jsonl            4 lines   ids 0x111111…, 0x222222…, 0x333333…, 0x666666… — unique, first line byte-identical
+checkpoint             removed
+```
+
+What it proves: a full page is never mistaken for a complete answer (seven splits before `66` names
+block 995, instead of a silently short ledger); records are appended and `fsync`ed per chunk with the
+checkpoint written after them, so `--resume` starts at `next_block` and keeps the ids already on
+disk; the page size is not part of the resume identity, so the operator can answer a `66` with a
+wider page instead of starting over.
+
+What it does **not** prove: that a single node's `eth_getLogs` is consistent across calls — a split
+re-read can see a reorg between the two halves, and recon does not detect that (the receipts it later
+reads are what catch a reverted settlement); a page larger than the node's own cap (some RPC
+providers silently cap below the requested `limit`, which looks exactly like a complete answer); or
+that `66` means the block is unreadable — it means *this* page cannot prove it.
+
+
 - No write path, no key handling, no UI, no settlement retry.
 - Mainnet presets exist but are not exercised by CI; verify the contract and decimals yourself.
 - Log search is bounded by `search_lookback_blocks`, not by timestamps.

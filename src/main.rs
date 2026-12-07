@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use kite_x402_recon::chain::{ChainClient, TransferQuery};
+use kite_x402_recon::chain::ChainClient;
 use kite_x402_recon::config::Config;
 use kite_x402_recon::model::{format_unix, now_unix};
 use kite_x402_recon::server::{router, AppState};
@@ -77,6 +77,16 @@ enum Command {
         /// Only keep transfers paid to this address. Defaults to the configured receiver.
         #[arg(long)]
         receiver: Option<String>,
+        /// Most transfers to ask for in one query. A query that comes back full
+        /// makes the block range split, so a busy window is read in pieces
+        /// instead of being silently truncated. Defaults to `reconcile.max_records`.
+        #[arg(long)]
+        chunk_limit: Option<usize>,
+        /// Continue an interrupted capture from the checkpoint beside `--out`
+        /// instead of starting over. Refused when the checkpoint names other
+        /// inputs, because one ledger may not mix two questions.
+        #[arg(long)]
+        resume: bool,
         /// Destination JSONL file (required, so log output stays unattended).
         #[arg(long)]
         out: PathBuf,
@@ -233,6 +243,8 @@ async fn run(cli: Cli) -> ExitCode {
             to_block,
             window_minutes,
             receiver,
+            chunk_limit,
+            resume,
             out,
         } => {
             capture_ledger(
@@ -242,6 +254,8 @@ async fn run(cli: Cli) -> ExitCode {
                 to_block,
                 window_minutes,
                 receiver,
+                chunk_limit,
+                resume,
                 &out,
             )
             .await
@@ -431,6 +445,13 @@ fn gate_from(classes: &[FailOn], strict: bool) -> report::Gate {
 /// This is the recovery path: when the gateway's ledger is missing and the
 /// chain is the only witness, capture what the chain already settled, then scan
 /// it like any other batch.
+///
+/// A range too large for one `eth_getLogs` answer is read in pieces, and each
+/// finished piece is appended before the next is requested. A capture that dies
+/// half way therefore leaves a ledger with a checkpoint beside it, and
+/// `--resume` continues from the first block not yet read instead of starting
+/// over — or worse, writing a file that looks complete and is not.
+#[allow(clippy::too_many_arguments)]
 async fn capture_ledger(
     config: &Config,
     chain: &(dyn ChainClient + Send + Sync),
@@ -438,6 +459,8 @@ async fn capture_ledger(
     to_block: Option<u64>,
     window_minutes: Option<u64>,
     receiver: Option<String>,
+    chunk_limit: Option<usize>,
+    resume: bool,
     out: &std::path::Path,
 ) -> ExitCode {
     let tip = match chain.tip().await {
@@ -471,7 +494,7 @@ async fn capture_ledger(
                 }
             };
             let blocks = capture::blocks_for_window(minutes, avg_seconds);
-            window_note = format!(" window={minutes}m avg_block_s={avg_seconds} ");
+            window_note = format!("window={minutes}m avg_block_s={avg_seconds} ");
             if blocks < config.reconcile.search_lookback_blocks {
                 tracing::warn!(
                     captured_blocks = %blocks,
@@ -496,44 +519,166 @@ async fn capture_ledger(
         return ExitCode::from(78);
     }
 
-    let query = TransferQuery {
+    let limit = chunk_limit.unwrap_or(config.reconcile.max_records).max(1);
+    if limit < 2 {
+        // A one-record page is full for every block that holds a transfer, so no
+        // range can ever be proven complete. Refuse the configuration instead of
+        // spending the run to reach the same conclusion on the chain.
+        tracing::error!("--chunk-limit {limit} cannot judge completeness; use at least 2");
+        return ExitCode::from(78);
+    }
+    let checkpoint_path = capture::checkpoint_path(out);
+    let plan = capture::CapturePlan {
         token: config.chain.token_address.clone(),
-        from: None,
-        to: receiver.clone(),
+        receiver: receiver.clone(),
         from_block,
         to_block,
-        limit: config.reconcile.max_records,
+        limit,
+        start_block: from_block,
     };
-    let transfers = match chain.find_transfers(query).await {
-        Ok(transfers) => transfers,
+    let mut checkpoint = if resume {
+        let checkpoint = match read_checkpoint(&checkpoint_path) {
+            Ok(checkpoint) => checkpoint,
+            Err(e) => {
+                tracing::error!("cannot resume: {e}");
+                return ExitCode::from(78);
+            }
+        };
+        if let Some(reason) = checkpoint.conflict_with(&plan, config.chain.chain_id) {
+            tracing::error!("cannot resume: {reason}");
+            return ExitCode::from(78);
+        }
+        checkpoint
+    } else {
+        // A fresh capture owns the output file, so a leftover checkpoint from an
+        // abandoned run describes a file this run is about to replace.
+        match std::fs::remove_file(&checkpoint_path) {
+            Ok(()) => tracing::warn!(
+                path = %checkpoint_path.display(),
+                "discarded a checkpoint left by an earlier capture; not resuming it"
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::error!("cannot clear {}: {e}", checkpoint_path.display());
+                return ExitCode::from(73);
+            }
+        }
+        capture::CaptureCheckpoint::new(&plan, config.chain.chain_id)
+    };
+    let existing_ids = if resume {
+        let ids = match prepare_resume(out) {
+            Ok(ids) => ids,
+            Err(e) => {
+                tracing::error!("cannot resume: {e}");
+                return ExitCode::from(78);
+            }
+        };
+        if ids.len() != checkpoint.records {
+            tracing::error!(
+                "cannot resume: {} holds {} records but the checkpoint names {}",
+                out.display(),
+                ids.len(),
+                checkpoint.records
+            );
+            return ExitCode::from(78);
+        }
+        ids
+    } else {
+        match std::fs::write(out, b"") {
+            Ok(()) => Vec::new(),
+            Err(e) => {
+                tracing::error!("cannot write {}: {e}", out.display());
+                return ExitCode::from(73);
+            }
+        }
+    };
+    if checkpoint.is_complete() {
+        tracing::warn!(
+            blocks = format!("{from_block}..{to_block}"),
+            "the checkpoint says every block was read; nothing to resume"
+        );
+    }
+
+    let plan = capture::CapturePlan {
+        start_block: checkpoint.next_block,
+        ..plan
+    };
+    let mut pool = capture::IdPool::with_existing(existing_ids);
+    let mut file = match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(out)
+    {
+        Ok(file) => file,
         Err(e) => {
+            tracing::error!("cannot write {}: {e}", out.display());
+            return ExitCode::from(73);
+        }
+    };
+    let observed_at = format_unix(now_unix());
+    let chain_id = config.chain.chain_id;
+    let token = config.chain.token_address.clone();
+    let decimals = config.chain.token_decimals;
+    let mut store = |from: u64, to: u64, transfers: &[kite_x402_recon::chain::Transfer]| {
+        let records = pool.records(transfers, &observed_at, chain_id, &token, decimals);
+        let jsonl = capture::to_jsonl(&records)?;
+        file.write_all(jsonl.as_bytes())?;
+        file.flush()?;
+        // A checkpoint that runs ahead of the bytes it claims would let a resume
+        // skip a chunk that never reached the file.
+        file.sync_data()?;
+        checkpoint.next_block = to.saturating_add(1);
+        checkpoint.records += records.len();
+        write_checkpoint(&checkpoint_path, &checkpoint)?;
+        tracing::debug!(
+            from_block = from,
+            to_block = to,
+            records = records.len(),
+            "stored a captured chunk"
+        );
+        Ok(())
+    };
+    let stats = match capture::capture_range(chain, &plan, &mut store).await {
+        Ok(stats) => stats,
+        Err(capture::CaptureError::Chain(e)) => {
             tracing::error!("cannot read transfers: {e}");
+            tracing::warn!(
+                next_block = checkpoint.next_block,
+                "capture stopped early; its checkpoint is kept, so `--resume` continues from here"
+            );
             return ExitCode::from(69);
         }
-    };
-    let records = capture::ledger_from_transfers(
-        &transfers,
-        &format_unix(now_unix()),
-        config.chain.chain_id,
-        &config.chain.token_address,
-        config.chain.token_decimals,
-    );
-    let jsonl = match capture::to_jsonl(&records) {
-        Ok(jsonl) => jsonl,
-        Err(e) => {
-            tracing::error!("cannot serialise captured ledger: {e}");
-            return ExitCode::from(70);
+        Err(capture::CaptureError::Store(e)) => {
+            tracing::error!("cannot store captured ledger: {e}");
+            tracing::warn!(
+                next_block = checkpoint.next_block,
+                "capture stopped early; its checkpoint is kept, so `--resume` continues from here"
+            );
+            return ExitCode::from(
+                if matches!(e, kite_x402_recon::error::ReconError::Json(_)) {
+                    70
+                } else {
+                    73
+                },
+            );
+        }
+        Err(e @ capture::CaptureError::Saturated { .. }) => {
+            tracing::error!("capture cannot be complete: {e}");
+            return ExitCode::from(66);
         }
     };
-    if let Err(e) = std::fs::write(out, jsonl) {
-        tracing::error!("cannot write {}: {e}", out.display());
-        return ExitCode::from(73);
+
+    // The range is read end to end; the checkpoint has served its purpose.
+    match std::fs::remove_file(&checkpoint_path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!("cannot remove {}: {e}", checkpoint_path.display()),
     }
     let line = format!(
-        "mode={} chain_id={} blocks={from_block}..{to_block}{window_note}receiver={receiver} records={} out={}\n",
+        "mode={} chain_id={} blocks={from_block}..{to_block} {window_note}receiver={receiver} records={} out={}\n",
         mode_label(config),
         config.chain.chain_id,
-        records.len(),
+        checkpoint.records,
         out.display()
     );
     if let Err(e) = write_stdout(&line) {
@@ -541,14 +686,98 @@ async fn capture_ledger(
         return ExitCode::from(74);
     }
     tracing::info!(
-        records = records.len(),
+        records = checkpoint.records,
+        queries = stats.queries,
+        splits = stats.splits,
         path = %out.display(),
         from_block,
         to_block,
+        // A resumed run only read from here on; without it the query count looks
+        // like it covered the whole window.
+        start_block = plan.start_block,
         receiver = %receiver,
         "ledger captured"
     );
     ExitCode::SUCCESS
+}
+
+/// Reads the checkpoint beside a capture's output file.
+fn read_checkpoint(
+    path: &std::path::Path,
+) -> std::result::Result<capture::CaptureCheckpoint, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("no checkpoint at {} ({e})", path.display()))?;
+    let checkpoint: capture::CaptureCheckpoint = serde_json::from_str(&text)
+        .map_err(|e| format!("{} is not a capture checkpoint ({e})", path.display()))?;
+    if checkpoint.version != capture::CHECKPOINT_VERSION {
+        return Err(format!(
+            "{} was written by checkpoint version {}; this build reads version {}",
+            path.display(),
+            checkpoint.version,
+            capture::CHECKPOINT_VERSION
+        ));
+    }
+    Ok(checkpoint)
+}
+
+/// Writes the checkpoint so a crash leaves either the old one or the new one.
+fn write_checkpoint(
+    path: &std::path::Path,
+    checkpoint: &capture::CaptureCheckpoint,
+) -> std::io::Result<()> {
+    let text = serde_json::to_string(checkpoint)?;
+    let mut temporary = path.as_os_str().to_os_string();
+    temporary.push(".tmp");
+    let temporary = std::path::PathBuf::from(temporary);
+    std::fs::write(&temporary, text)?;
+    std::fs::rename(&temporary, path)
+}
+
+/// Prepares a partial ledger for appending: drops a half-written last line and
+/// returns the ids already present, so resumed chunks cannot collide with them.
+fn prepare_resume(out: &std::path::Path) -> std::result::Result<Vec<String>, String> {
+    let bytes =
+        std::fs::read(out).map_err(|e| format!("no partial ledger at {} ({e})", out.display()))?;
+    if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
+        let keep = bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |index| index + 1);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(out)
+            .map_err(|e| format!("cannot shorten {} ({e})", out.display()))?;
+        file.set_len(keep as u64)
+            .map_err(|e| format!("cannot shorten {} ({e})", out.display()))?;
+        tracing::warn!(
+            path = %out.display(),
+            dropped_bytes = bytes.len() - keep,
+            "dropped the half-written last line of the partial ledger"
+        );
+    }
+    let text = match std::str::from_utf8(
+        &bytes[..bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |index| index + 1)],
+    ) {
+        Ok(text) => text,
+        Err(_) => return Err(format!("{} is not UTF-8", out.display())),
+    };
+    let mut ids = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let record: serde_json::Value = serde_json::from_str(line)
+            .map_err(|e| format!("{} line {} is not a record ({e})", out.display(), index + 1))?;
+        let id = record
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("{} line {} has no id", out.display(), index + 1))?;
+        ids.push(id.to_string());
+    }
+    Ok(ids)
 }
 
 /// `recon inspect`: the narrow question an operator asks holding a support

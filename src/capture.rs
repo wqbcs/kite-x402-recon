@@ -7,8 +7,11 @@
 //! accepts unchanged.
 
 use std::collections::HashSet;
+use std::fmt;
 
-use crate::chain::{ChainClient, Transfer};
+use serde::{Deserialize, Serialize};
+
+use crate::chain::{ChainClient, Transfer, TransferQuery};
 use crate::error::{ReconError, Result};
 use crate::model::{LedgerRecord, NetworkInfo};
 
@@ -73,32 +76,301 @@ pub fn ledger_from_transfers(
     token_address: &str,
     token_decimals: u8,
 ) -> Vec<LedgerRecord> {
-    let network = NetworkInfo {
+    IdPool::new().records(
+        transfers,
+        observed_at,
         chain_id,
-        token_address: token_address.trim().to_ascii_lowercase(),
+        token_address,
         token_decimals,
-    };
-    let mut used: HashSet<String> = HashSet::with_capacity(transfers.len());
-    let mut records = Vec::with_capacity(transfers.len());
-    for transfer in transfers {
-        let base = transfer.tx_hash.to_ascii_lowercase();
-        let mut id = base.clone();
-        let mut suffix = 1u32;
-        while !used.insert(id.clone()) {
-            suffix += 1;
-            id = format!("{base}#{suffix}");
-        }
-        records.push(LedgerRecord {
-            id,
-            pay_to: transfer.to.clone(),
-            payer: Some(transfer.from.clone()),
-            amount_atomic: transfer.amount_atomic.to_string(),
-            tx_hash: Some(transfer.tx_hash.clone()),
-            observed_at: observed_at.to_string(),
-            network: Some(network.clone()),
-        });
+    )
+}
+
+/// Hands out ledger ids that are unique across every chunk of one capture.
+///
+/// A capture that reads a window in pieces, or resumes an interrupted one, may
+/// meet the same transaction twice (a transaction with several `Transfer` logs
+/// in different blocks, a resumed chunk boundary). Ids have to stay unique
+/// across the whole file, not just inside one batch, or `scan` would read the
+/// second copy as a duplicate claim and call an honest settlement a double
+/// charge.
+#[derive(Debug, Default)]
+pub struct IdPool {
+    used: HashSet<String>,
+}
+
+impl IdPool {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
     }
-    records
+
+    /// Seeds the pool with the ids an earlier (interrupted) run already wrote.
+    #[must_use]
+    pub fn with_existing<I: IntoIterator<Item = String>>(ids: I) -> Self {
+        Self {
+            used: ids.into_iter().collect(),
+        }
+    }
+
+    /// Turns transfers into records, suffixing ids that are already taken.
+    pub fn records(
+        &mut self,
+        transfers: &[Transfer],
+        observed_at: &str,
+        chain_id: u64,
+        token_address: &str,
+        token_decimals: u8,
+    ) -> Vec<LedgerRecord> {
+        let network = NetworkInfo {
+            chain_id,
+            token_address: token_address.trim().to_ascii_lowercase(),
+            token_decimals,
+        };
+        let mut records = Vec::with_capacity(transfers.len());
+        for transfer in transfers {
+            let base = transfer.tx_hash.to_ascii_lowercase();
+            let mut id = base.clone();
+            let mut suffix = 1u32;
+            while !self.used.insert(id.clone()) {
+                suffix += 1;
+                id = format!("{base}#{suffix}");
+            }
+            records.push(LedgerRecord {
+                id,
+                pay_to: transfer.to.clone(),
+                payer: Some(transfer.from.clone()),
+                amount_atomic: transfer.amount_atomic.to_string(),
+                tx_hash: Some(transfer.tx_hash.clone()),
+                observed_at: observed_at.to_string(),
+                network: Some(network.clone()),
+            });
+        }
+        records
+    }
+}
+
+/// One capture run, as the caller resolved it.
+#[derive(Debug, Clone)]
+pub struct CapturePlan {
+    /// Token contract whose `Transfer` logs are read.
+    pub token: String,
+    /// Receiver every transfer has to be paid to.
+    pub receiver: String,
+    pub from_block: u64,
+    pub to_block: u64,
+    /// Most transfers one query may return. Coming back with this many is read
+    /// as "there may be more", never as a complete answer.
+    pub limit: usize,
+    /// First block still to read: `from_block` on a fresh run, the checkpoint's
+    /// resume point otherwise.
+    pub start_block: u64,
+}
+
+impl CapturePlan {
+    fn query(&self, from_block: u64, to_block: u64) -> TransferQuery {
+        TransferQuery {
+            token: self.token.clone(),
+            from: None,
+            to: self.receiver.clone(),
+            from_block,
+            to_block,
+            limit: self.limit,
+        }
+    }
+}
+
+/// What a capture actually did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CaptureStats {
+    /// Queries issued, including the ones thrown away by a split.
+    pub queries: usize,
+    /// How often a full query was replaced by two smaller ones.
+    pub splits: usize,
+    pub transfers: usize,
+}
+
+/// A capture that could not be completed, and why.
+#[derive(Debug)]
+pub enum CaptureError {
+    /// A chain call failed; the range can be retried.
+    Chain(ReconError),
+    /// A finished chunk could not be stored; nothing further was read.
+    Store(ReconError),
+    /// One block on its own holds at least `limit` transfers, so no block range
+    /// can read it completely.
+    Saturated { block: u64, limit: usize },
+}
+
+impl fmt::Display for CaptureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Chain(error) => write!(f, "chain: {error}"),
+            Self::Store(error) => write!(f, "store: {error}"),
+            Self::Saturated { block, limit } => write!(
+                f,
+                "block {block} alone returned {limit} transfers, its query limit; \
+                 raise --chunk-limit or capture that block by a narrower filter"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CaptureError {}
+
+/// Reads a block range in ascending block order, splitting any range whose
+/// query comes back full.
+///
+/// `eth_getLogs` has no cursor: a node that returns `limit` logs for a range
+/// leaves the caller unable to tell "that is all of them" from "that is the
+/// cap". Treating a full page as incomplete and halving the range is the only
+/// way to make the captured ledger provably complete — and a single block that
+/// is full is reported as [`CaptureError::Saturated`] instead of being written
+/// out short.
+///
+/// The sink is called once per completed chunk, in ascending block order, with
+/// that chunk's transfers already sorted by block. A chunk is handed over only
+/// after the previous one is stored, so a resumed run can trust `next_block`.
+pub async fn capture_range<C, S>(
+    chain: &C,
+    plan: &CapturePlan,
+    mut sink: S,
+) -> std::result::Result<CaptureStats, CaptureError>
+where
+    C: ChainClient + Send + Sync + ?Sized,
+    S: FnMut(u64, u64, &[Transfer]) -> Result<()>,
+{
+    if plan.limit < 2 {
+        // A one-transfer page can never be read as complete: every block with a
+        // transfer comes back full, and every block without one is indistinguishable
+        // from a block the node refused to answer. Fail before touching the chain.
+        return Err(CaptureError::Chain(ReconError::Config(
+            "capture needs a page of at least 2 transfers; a page of 1 cannot tell a full block from a complete one".into(),
+        )));
+    }
+    if plan.start_block > plan.to_block {
+        return Ok(CaptureStats::default());
+    }
+    let mut stats = CaptureStats::default();
+    let mut stack = vec![(plan.start_block, plan.to_block)];
+    while let Some((from, to)) = stack.pop() {
+        let mut transfers = chain
+            .find_transfers(plan.query(from, to))
+            .await
+            .map_err(CaptureError::Chain)?;
+        stats.queries += 1;
+        if transfers.len() >= plan.limit {
+            if from == to {
+                return Err(CaptureError::Saturated {
+                    block: from,
+                    limit: plan.limit,
+                });
+            }
+            let mid = from + (to - from) / 2;
+            stats.splits += 1;
+            tracing::warn!(
+                from_block = from,
+                to_block = to,
+                limit = plan.limit,
+                "capture query came back full; splitting the block range"
+            );
+            stack.push((mid + 1, to));
+            stack.push((from, mid));
+            continue;
+        }
+        transfers.sort_by(|a, b| {
+            a.block_number
+                .cmp(&b.block_number)
+                .then_with(|| a.tx_hash.cmp(&b.tx_hash))
+        });
+        sink(from, to, &transfers).map_err(CaptureError::Store)?;
+        stats.transfers += transfers.len();
+    }
+    Ok(stats)
+}
+
+/// Serialised form of `capture --resume` state, written beside the output file.
+pub const CHECKPOINT_VERSION: u32 = 1;
+
+/// Path of the checkpoint that belongs to a capture's output file.
+#[must_use]
+pub fn checkpoint_path(out: &std::path::Path) -> std::path::PathBuf {
+    let mut name = out
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".checkpoint.json");
+    out.with_file_name(name)
+}
+
+/// The inputs a capture was started with, so a resume cannot silently mix two
+/// different questions into one ledger.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureCheckpoint {
+    pub version: u32,
+    pub chain_id: u64,
+    pub token: String,
+    pub receiver: String,
+    pub from_block: u64,
+    pub to_block: u64,
+    pub limit: usize,
+    /// Next block to read; `to_block + 1` once the range is done.
+    pub next_block: u64,
+    /// Records already written to the output file.
+    pub records: usize,
+}
+
+impl CaptureCheckpoint {
+    #[must_use]
+    pub fn new(plan: &CapturePlan, chain_id: u64) -> Self {
+        Self {
+            version: CHECKPOINT_VERSION,
+            chain_id,
+            token: plan.token.trim().to_ascii_lowercase(),
+            receiver: plan.receiver.trim().to_ascii_lowercase(),
+            from_block: plan.from_block,
+            to_block: plan.to_block,
+            limit: plan.limit,
+            next_block: plan.start_block,
+            records: 0,
+        }
+    }
+
+    /// Names the first input that differs, or `None` when this checkpoint
+    /// describes exactly this run.
+    #[must_use]
+    pub fn conflict_with(&self, plan: &CapturePlan, chain_id: u64) -> Option<String> {
+        let differing = [
+            ("chain_id", self.chain_id != chain_id),
+            ("token", !self.token.eq_ignore_ascii_case(plan.token.trim())),
+            (
+                "receiver",
+                !self.receiver.eq_ignore_ascii_case(plan.receiver.trim()),
+            ),
+            ("from_block", self.from_block != plan.from_block),
+            ("to_block", self.to_block != plan.to_block),
+            // `limit` is deliberately not an input here: it says how coarsely we
+            // ask, not which window we are asking about. Every stored chunk came
+            // back short of its page, so it is complete regardless of the page
+            // size; after a `Saturated` refusal the operator's only remedy is a
+            // larger page, and forcing a re-read of the whole window would throw
+            // away the blocks that were already read honestly.
+        ];
+        differing
+            .iter()
+            .find(|(_, differs)| *differs)
+            .map(|(name, _)| {
+                format!(
+                    "the checkpoint was written for a different {name}; \
+                     finish that capture or start a new output file"
+                )
+            })
+    }
+
+    /// Whether every block has been read.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.next_block > self.to_block
+    }
 }
 
 /// Render records as the JSONL format `ledger.kind = "file"` reads.
@@ -246,5 +518,205 @@ mod tests {
             Err(e) => panic!("captured line is not a ledger record: {e}"),
         };
         assert_eq!(parsed.id, HASH);
+    }
+
+    // ---- chunked capture ---------------------------------------------------
+
+    use super::{capture_range, CaptureCheckpoint, CaptureError, CapturePlan, IdPool};
+    use crate::error::ReconError;
+
+    fn transfer_at(hash: &str, block: u64) -> Transfer {
+        Transfer {
+            tx_hash: hash.to_string(),
+            block_number: block,
+            from: PAYER.to_string(),
+            to: PAY_TO.to_string(),
+            amount_atomic: 1_000,
+        }
+    }
+
+    fn plan(start_block: u64, limit: usize) -> CapturePlan {
+        CapturePlan {
+            token: TOKEN.to_string(),
+            receiver: PAY_TO.to_string(),
+            from_block: 1,
+            to_block: 100,
+            limit,
+            start_block,
+        }
+    }
+
+    #[test]
+    fn a_full_query_is_split_instead_of_written_short() {
+        // Three transfers, a two-transfer page: a page that comes back full may
+        // hide more, so the range is halved until every answer is short of the
+        // page — the only reading of `eth_getLogs` that can claim completeness.
+        let chain = in_memory(
+            2368,
+            100,
+            vec![],
+            vec![
+                transfer_at("0x10", 10),
+                transfer_at("0x20", 20),
+                transfer_at("0x30", 30),
+            ],
+        );
+        let mut chunks: Vec<(u64, u64, Vec<u64>)> = Vec::new();
+        let stats = match block_on(capture_range(&chain, &plan(1, 2), |from, to, transfers| {
+            chunks.push((from, to, transfers.iter().map(|t| t.block_number).collect()));
+            Ok(())
+        })) {
+            Ok(stats) => stats,
+            Err(e) => panic!("capture failed: {e}"),
+        };
+        assert_eq!(stats.transfers, 3, "every transfer must be captured once");
+        assert!(stats.splits >= 2, "a full page must be halved: {stats:?}");
+        assert_eq!(
+            stats.queries,
+            stats.splits + chunks.len(),
+            "every split spends one full query"
+        );
+        let blocks: Vec<u64> = chunks
+            .iter()
+            .flat_map(|(_, _, block)| block.clone())
+            .collect();
+        assert_eq!(
+            blocks,
+            vec![10, 20, 30],
+            "chunks must arrive in block order"
+        );
+        // The chunks must also tile the requested range without a gap: a hole
+        // would be a window nobody read and nobody would notice.
+        let mut expected_from = 1;
+        for (from, to, _) in &chunks {
+            assert_eq!(*from, expected_from, "gap before block {from}: {chunks:?}");
+            assert!(from <= to);
+            expected_from = to + 1;
+        }
+        assert_eq!(
+            expected_from, 101,
+            "the last chunk must reach to_block: {chunks:?}"
+        );
+    }
+
+    #[test]
+    fn a_page_too_small_to_judge_is_refused_before_the_chain() {
+        let chain = in_memory(2368, 100, vec![], vec![transfer_at("0x10", 50)]);
+        match block_on(capture_range(&chain, &plan(1, 1), |_, _, _| Ok(()))) {
+            Err(CaptureError::Chain(ReconError::Config(message))) => {
+                assert!(message.contains("at least 2"), "{message}");
+            }
+            Err(e) => panic!("wrong failure: {e}"),
+            Ok(stats) => panic!("a one-transfer page must be refused: {stats:?}"),
+        }
+    }
+
+    #[test]
+    fn a_block_that_alone_fills_the_page_is_reported_not_dropped() {
+        let chain = in_memory(
+            2368,
+            100,
+            vec![],
+            vec![transfer_at("0x10", 50), transfer_at("0x11", 50)],
+        );
+        let mut stored = 0usize;
+        let outcome = block_on(capture_range(&chain, &plan(1, 2), |_, _, transfers| {
+            stored += transfers.len();
+            Ok(())
+        }));
+        match outcome {
+            Err(CaptureError::Saturated { block, limit }) => {
+                assert_eq!((block, limit), (50, 2));
+            }
+            Err(e) => panic!("wrong failure: {e}"),
+            Ok(stats) => panic!("a short page must not pass for a complete one: {stats:?}"),
+        }
+        assert_eq!(
+            stored, 0,
+            "nothing may be written from a range that cannot be read"
+        );
+    }
+
+    #[test]
+    fn a_resume_starts_at_the_checkpoint_block() {
+        let chain = in_memory(
+            2368,
+            100,
+            vec![],
+            vec![transfer_at("0x10", 10), transfer_at("0x30", 30)],
+        );
+        let mut seen: Vec<u64> = Vec::new();
+        let stats = match block_on(capture_range(&chain, &plan(25, 500), |_, _, transfers| {
+            seen.extend(transfers.iter().map(|t| t.block_number));
+            Ok(())
+        })) {
+            Ok(stats) => stats,
+            Err(e) => panic!("capture failed: {e}"),
+        };
+        assert_eq!(seen, vec![30], "blocks before the resume point stay read");
+        assert_eq!(stats.transfers, 1);
+    }
+
+    #[test]
+    fn ids_stay_unique_across_chunks() {
+        // A transaction with two Transfer logs can straddle a chunk boundary;
+        // the second id must not collide with the first or `scan` reads an
+        // honest settlement as a duplicate claim.
+        let mut pool = IdPool::new();
+        let first = pool.records(
+            &[transfer_at(HASH, 10)],
+            "2026-11-22T16:00:00Z",
+            2368,
+            TOKEN,
+            18,
+        );
+        let second = pool.records(
+            &[transfer_at(HASH, 11)],
+            "2026-11-22T16:00:00Z",
+            2368,
+            TOKEN,
+            18,
+        );
+        assert_eq!(first[0].id, HASH.to_ascii_lowercase());
+        assert_eq!(second[0].id, format!("{}#2", HASH.to_ascii_lowercase()));
+    }
+
+    #[test]
+    fn a_checkpoint_refuses_a_different_question() {
+        let plan = plan(1, 500);
+        let checkpoint = CaptureCheckpoint::new(&plan, 2368);
+        assert_eq!(checkpoint.conflict_with(&plan, 2368), None);
+        assert!(!checkpoint.is_complete());
+
+        let other_receiver = CapturePlan {
+            receiver: "0x9999999999999999999999999999999999999999".to_string(),
+            ..plan.clone()
+        };
+        let conflict = checkpoint
+            .conflict_with(&other_receiver, 2368)
+            .unwrap_or_default();
+        assert!(conflict.contains("receiver"), "{conflict}");
+        let conflict = checkpoint.conflict_with(&plan, 9999).unwrap_or_default();
+        assert!(conflict.contains("chain_id"), "{conflict}");
+
+        // A larger page is how the operator answers a `Saturated` refusal, so it
+        // must resume the blocks already stored instead of demanding a re-read.
+        let wider_page = CapturePlan {
+            limit: plan.limit * 4,
+            ..plan.clone()
+        };
+        assert_eq!(checkpoint.conflict_with(&wider_page, 2368), None);
+
+        let done = CaptureCheckpoint {
+            next_block: 101,
+            ..checkpoint
+        };
+        assert!(done.is_complete());
+    }
+
+    #[test]
+    fn the_checkpoint_sits_beside_the_output() {
+        let path = super::checkpoint_path(std::path::Path::new("captured.jsonl"));
+        assert_eq!(path, std::path::Path::new("captured.jsonl.checkpoint.json"));
     }
 }

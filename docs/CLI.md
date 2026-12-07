@@ -214,6 +214,8 @@ gateway ledger to audit (or it was lost), or to seed a regression fixture from r
 | `--window-minutes <n>` | off | Derive `from_block` from an audit window using the chain's measured block time (two `eth_getBlockByNumber` calls). Conflicts with `--from-block`. |
 | `--to-block <n>` | current tip | Last block, inclusive. |
 | `--receiver <addr>` | `reconcile.receiver` | Keep only transfers paid to this address. |
+| `--chunk-limit <n>` | `reconcile.max_records` | Transfers per `eth_getLogs` page. Must be `>= 2`: a one-record page is full for every block and proves nothing. |
+| `--resume` | off | Continue the capture described by `<out>.checkpoint.json` instead of starting over. |
 | `--out <path>` | required | JSONL destination; stdout only carries the one-line summary. |
 
 ```bash
@@ -246,10 +248,41 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   `unknown` with a reason naming both sides rather than judging them against the wrong network;
   their transfers correspondingly show up as `orphans`. `tests/cli_capture.rs` pins that refusal.
 - The written file is exactly `ledger.kind = "file"` input, so `scan` accepts it unchanged.
-- A block range greater than `reconcile.max_records` is capped by that limit, and capture exits
-  `0` even when zero transfers were found (an empty receiver is a valid answer).
-- Exit codes: `78` bad block range / receiver / missing token address, `69` RPC failure, `73`
-  cannot write the file.
+- **A window is read in pages, not assumed to fit one.** `eth_getLogs` has no cursor: a node that
+  returns `limit` logs for a range leaves the caller unable to tell "that is all" from "that is the
+  cap". So any query that comes back with `--chunk-limit` transfers is split in half and re-read,
+  recursively, until every answer is short of the page. A single block that alone fills the page is
+  reported instead of written short: exit `66` and a message naming the block. What was proven
+  complete before that point stays on disk, so the run is not wasted.
+
+  ```bash
+  recon --config recon.toml capture --from-block 900 --to-block 1000 --chunk-limit 2 --out split.jsonl
+  # ERROR capture cannot be complete: block 995 alone returned 2 transfers, its query limit;
+  #       raise --chunk-limit or capture that block by a narrower filter        (exit 66)
+  recon --config recon.toml capture --from-block 900 --to-block 1000 --chunk-limit 4 --resume --out split.jsonl
+  # mode=mock chain_id=2368 blocks=900..1000 receiver=0x2222…2222 records=4 out=split.jsonl
+  ```
+
+  Chunks are handed over in ascending block order, and the page size is not part of the resume
+  identity: raising it after a `66` resumes at the block that could not be read, keeping the
+  records already stored instead of re-reading the window.
+- **`--resume` finishes an interrupted run.** The checkpoint `<out>.checkpoint.json` records the
+  chain, token, receiver and range, the page size, the next block to read and how many records were
+  written. It is updated only after the chunk's bytes are flushed and `fsync`ed — a checkpoint that
+  ran ahead of the file would let a resume skip a chunk that never landed. Resuming refuses
+  (`78`) when the checkpoint describes a different chain/token/receiver/range, when the file holds a
+  different number of records than the checkpoint claims, or on a version it does not know. A
+  half-written last line is trimmed to the last newline (logged with the dropped byte count) so a
+  killed process cannot leave a truncated record that breaks the JSONL. A fresh (non-`--resume`)
+  capture discards any leftover checkpoint, because it is about to replace the file.
+- `--chunk-limit` also bounds memory: records per request are capped by the page, and the ledger is
+  appended chunk by chunk, so a wide window no longer needs the whole result in RAM.
+- A block range is read to the end regardless of how many transfers it holds; capture exits `0`
+  even when zero transfers were found (an empty receiver is a valid answer). Progress is logged as
+  `queries=` and `splits=` so an operator can see how much a window cost.
+- Exit codes: `78` bad block range / receiver / missing token address / `--chunk-limit 1` / a
+  refused resume, `69` RPC failure, `70` a captured record that will not serialise, `73` cannot
+  write the ledger or its checkpoint, `66` one block alone filled the page (see above).
 
 ## `recon doctor`
 
@@ -294,7 +327,7 @@ Rules the output obeys:
 | 0 | Clean: no class selected through `--fail-on` is present (pending is allowed unless asked for). |
 | 1 | At least one selected finding class is present: `differences` (`mismatched`/`failed`), `orphans` or `unknown`; for `doctor`, warnings only (advisory, nothing failed). |
 | 2 | `pending` is selected (`--strict` or `--fail-on pending`) and at least one record is still pending; for `inspect`, one of the asked records is `pending` or `unknown`; for `doctor`, at least one check failed. |
-| 66 | `inspect`: the ledger does not carry one of the asked transactions (no input). |
+| 66 | `inspect`: the ledger does not carry one of the asked transactions (no input); `capture`: one block alone filled the query page, so the range cannot be proven complete. |
 | 69 | Chain/RPC failure. |
 | 70 | Internal failure (serialisation, server crash). |
 | 71 | Cannot bind the API address. |

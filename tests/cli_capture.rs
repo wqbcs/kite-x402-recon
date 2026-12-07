@@ -249,6 +249,204 @@ fn a_captured_ledger_names_its_chain_and_is_refused_on_another_one() {
 }
 
 #[test]
+fn capture_rejects_a_page_too_small_to_prove_completeness() {
+    let path = std::env::temp_dir().join("recon-cli-capture-page-one.jsonl");
+    let _ = std::fs::remove_file(&path);
+    let path_arg = path.to_string_lossy().to_string();
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--chunk-limit",
+        "1",
+        "--out",
+        &path_arg,
+    ]);
+    // A one-record page is full for any block with a transfer, so the run could
+    // never claim the range was read completely: refuse before touching the
+    // chain, as a configuration error rather than an RPC failure.
+    assert_eq!(
+        output.status.code(),
+        Some(78),
+        "page of one must be refused"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("at least 2"), "stderr was: {stderr}");
+    assert!(
+        !std::path::Path::new(&path_arg).exists(),
+        "no file on failure"
+    );
+}
+
+#[test]
+fn a_block_that_fills_its_page_is_refused_and_then_read_by_a_wider_page() {
+    let path = std::env::temp_dir().join("recon-cli-capture-saturated.jsonl");
+    let checkpoint = std::env::temp_dir().join("recon-cli-capture-saturated.jsonl.checkpoint.json");
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&checkpoint);
+    let path_arg = path.to_string_lossy().to_string();
+    let checkpoint_arg = checkpoint.to_string_lossy().to_string();
+
+    // The fixture holds two transfers in block 995, so a two-record page can
+    // never read that block completely.
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--chunk-limit",
+        "2",
+        "--out",
+        &path_arg,
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(66),
+        "a saturated block must be reported as undecidable, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("block 995"), "stderr was: {stderr}");
+    assert!(stderr.contains("--chunk-limit"), "stderr was: {stderr}");
+    assert!(
+        output.stdout.is_empty(),
+        "a refused capture must not print a summary line"
+    );
+
+    // What was proven complete is still on disk, and the checkpoint marks the
+    // gap; the file must never look like a complete window on its own.
+    let partial = match std::fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(e) => panic!("the proven part must survive the refusal: {e}"),
+    };
+    let partial_lines: Vec<&str> = partial.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(partial_lines.len(), 1, "partial ledger: {partial}");
+    assert!(
+        std::path::Path::new(&checkpoint_arg).exists(),
+        "the checkpoint must record where the capture stopped"
+    );
+    let marker = match std::fs::read_to_string(&checkpoint) {
+        Ok(body) => body,
+        Err(e) => panic!("cannot read checkpoint: {e}"),
+    };
+    let marker: serde_json::Value = match serde_json::from_str(&marker) {
+        Ok(marker) => marker,
+        Err(e) => panic!("checkpoint is not JSON ({e}): {marker}"),
+    };
+    assert_eq!(marker["next_block"], 995, "checkpoint: {marker}");
+    assert_eq!(marker["records"], 1, "checkpoint: {marker}");
+
+    // The remedy the error names: widen the page and resume, keeping the record
+    // already stored instead of re-reading the whole window.
+    let resumed = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--chunk-limit",
+        "4",
+        "--resume",
+        "--out",
+        &path_arg,
+    ]);
+    assert!(
+        resumed.status.success(),
+        "resume with a wider page failed: {}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&resumed.stdout);
+    assert!(stdout.contains("records=4"), "stdout was: {stdout}");
+    assert!(
+        !std::path::Path::new(&checkpoint_arg).exists(),
+        "a finished capture must clear its checkpoint"
+    );
+
+    let body = match std::fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(e) => panic!("cannot read resumed ledger: {e}"),
+    };
+    let lines: Vec<&str> = body.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 4, "resumed ledger: {body}");
+    assert_eq!(
+        lines[0], partial_lines[0],
+        "resume must keep the record already stored byte for byte"
+    );
+    let mut ids: Vec<String> = Vec::new();
+    for line in &lines {
+        let record: serde_json::Value = match serde_json::from_str(line) {
+            Ok(record) => record,
+            Err(e) => panic!("resumed line is not JSON ({e}): {line}"),
+        };
+        let id = match record["id"].as_str() {
+            Some(id) => id.to_string(),
+            None => panic!("resumed line has no id: {line}"),
+        };
+        ids.push(id);
+    }
+    let unique: std::collections::HashSet<&String> = ids.iter().collect();
+    assert_eq!(
+        unique.len(),
+        4,
+        "ids must stay unique across chunks: {ids:?}"
+    );
+
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn capture_refuses_a_checkpoint_written_for_another_question() {
+    let path = std::env::temp_dir().join("recon-cli-capture-foreign-checkpoint.jsonl");
+    let checkpoint =
+        std::env::temp_dir().join("recon-cli-capture-foreign-checkpoint.jsonl.checkpoint.json");
+    let _ = std::fs::remove_file(&path);
+    let path_arg = path.to_string_lossy().to_string();
+
+    // A checkpoint from a capture of someone else's receiver: resuming it would
+    // splice two different questions into one file.
+    let foreign = serde_json::json!({
+        "version": 1,
+        "chain_id": 2368,
+        "token": "0x3333333333333333333333333333333333333333",
+        "receiver": "0x9999999999999999999999999999999999999999",
+        "from_block": 700,
+        "to_block": 1000,
+        "limit": 500,
+        "next_block": 701,
+        "records": 0,
+    });
+    if let Err(e) = std::fs::write(&checkpoint, foreign.to_string()) {
+        panic!("cannot seed checkpoint: {e}");
+    }
+    if let Err(e) = std::fs::write(&path, b"") {
+        panic!("cannot seed output: {e}");
+    }
+
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--resume",
+        "--out",
+        &path_arg,
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(78),
+        "a foreign checkpoint must be a configuration error"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("different receiver"),
+        "stderr was: {stderr}"
+    );
+    assert!(
+        std::path::Path::new(&path_arg).exists(),
+        "the refused run must not delete the file it was pointed at"
+    );
+
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&checkpoint).ok();
+}
+
+#[test]
 fn capture_refuses_two_range_sources_at_once() {
     let path = std::env::temp_dir().join("recon-cli-capture-conflict.jsonl");
     let path_arg = path.to_string_lossy().to_string();

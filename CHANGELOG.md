@@ -7,6 +7,17 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- Paged capture with resumable checkpoints: `recon capture` no longer asks for a block range in one
+  `eth_getLogs` call and trusts whatever comes back. A page that returns `--chunk-limit` transfers is
+  split in half and re-read until every answer is short of the page, because `eth_getLogs` has no
+  cursor and a full page cannot be told apart from a capped one; a block that alone fills the page is
+  reported (exit `66`) instead of being written short. Chunks are appended in ascending block order,
+  `fsync`ed, and followed by an atomic `<out>.checkpoint.json` write, so `--resume` restarts at the
+  first block not yet stored, keeps every id already written (a transfer that spans a chunk boundary
+  stays one record), and refuses (`78`) a checkpoint from a different chain, token, receiver or
+  range. A half-written trailing line is trimmed and reported. The one-line stdout summary is
+  unchanged; cost is logged as `queries=` / `splits=` / `start_block=`. Page sizes below 2 are
+  refused before any RPC call — such a page is full for every block and can prove nothing.
 - Report fingerprint: every JSON report (CLI `--format json`, `GET /api/v1/reconcile`, cache hits and
   `at_block` replays alike) carries a top-level `fingerprint` — `sha256:` plus the SHA-256 of the same
   document with that member removed, serialised compactly with keys sorted — and `serve` repeats it
@@ -196,6 +207,9 @@ All notable changes to this project are documented here. Format follows
   seen — including a dashboard alternating between a live read and a replayed anchor.
 - Rendered reports now end with exactly one newline. `scan` used to append a second one, which left
   a blank line at the end of every redirected output (and an empty final row in a saved CSV).
+- `capture`'s summary line lost the space before `receiver=` whenever no `--window-minutes` was
+  given (`blocks=900..1000receiver=0x…`), so the documented field layout did not parse with anything
+  that splits on spaces. It now always separates fields.
 
 ## [0.3.0] - 2026-11-23
 

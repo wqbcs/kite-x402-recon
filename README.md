@@ -198,6 +198,13 @@ recon --config recon.example.toml capture \
 Then audit it exactly like a gateway ledger (`RECON_LEDGER_PATH=captured.jsonl recon scan`). Two
 things to know:
 
+- **A window is read in pages and proven complete, not assumed to fit.** `eth_getLogs` has no
+  cursor, so a page that comes back full may be hiding more. `capture` halves and re-reads any range
+  whose answer reaches `--chunk-limit`, and refuses with exit `66` when a single block alone fills
+  the page — a short ledger is never written as if it were complete. Chunks are appended and
+  `fsync`ed one at a time with `<out>.checkpoint.json` updated behind them, so a wide window costs
+  bounded memory and `--resume` continues where the last stored block ended (kept ids included, so
+  a transfer spanning two chunks cannot be counted twice).
 - **The range can be derived from the audit window**: `capture --window-minutes 1440` samples the
   chain's actual block time (tip vs. up to 1000 blocks back) and rounds the block count up, so the
   range is never short. On Kite testnet that measured ~886 s/block on 2026-11-23 — a fixed
