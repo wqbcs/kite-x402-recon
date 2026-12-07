@@ -108,12 +108,13 @@ Evidence supplied for registration review:
 | 2026-12-04 | `5c891bb` | `recon doctor`: one pass over `eth_chainId`, `eth_blockNumber`, the token's `decimals()`/`symbol()`, the ledger parse, the listen address, the token policy and the alert wiring; every warn/fail names the fix, `skip` never reads as a pass, exit 0/1/2 (healthy / warnings / a check failed) with `--format json` repeating `exit_code` for a CI gate; `ChainClient::remote_chain_id` with a fixture-safe default; 158-test count |
 | 2026-12-05 | `04cb4ca` | per-client rate limiting: `server.rate_limit_per_minute` (`RECON_RATE_LIMIT_PER_MINUTE`) spends `/api/v1/*` from a token bucket keyed on the transport peer, `429` + `Retry-After` plus `RateLimit-Limit/-Remaining/-Reset` on every metered response, probes and `/metrics` exempt, bounded client table (4096, ten-minute idle expiry, LRU eviction), injected clock so refill/cap/eviction are tested without sleeping; `src/rate_limit.rs` + the router middleware; 167-test count |
 | 2026-12-06 | `c65bf0e` | report fingerprint: every JSON report carries `fingerprint` (`sha256:` of the document without that member, keys sorted, compact) and `serve` repeats it in `X-Recon-Fingerprint`; SHA-256 implemented in-tree against the published vectors and the padding boundaries, a strip-and-recompute test plus an HTTP case that checks body and header agree, so a saved audit verifies with `python` and no recon; `text`/`markdown`/`csv`/`inspect` untouched; 172-test count |
+| 2026-12-07 | `9371b12` | paged capture with resumable checkpoints: any `eth_getLogs` page that comes back full is halved and re-read (a full page cannot be told from a capped one, so it is never written as complete), a block that alone fills the page exits `66` naming it, chunks are appended in ascending block order, `fsynced` and followed by an atomic `<out>.checkpoint.json` so `--resume` restarts at the first unstored block with the stored ids seeded (a transfer spanning two chunks stays one record), a resume refuses a different chain/token/receiver/range or a file that disagrees with its checkpoint, `--chunk-limit 1` is refused before any RPC call, and `capture`'s summary line now separates `blocks=…` from `receiver=`; 182-test count |
 
 ## 4. Test, build and lint results
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Tests | `cargo test --all-targets` | 172 passed (104 unit, 6 capture CLI, 5 doctor CLI, 9 scan CLI, 13 inspect CLI, 35 HTTP), 0 failed |
+| Tests | `cargo test --all-targets` | 182 passed (111 unit, 9 capture CLI, 5 doctor CLI, 9 scan CLI, 13 inspect CLI, 35 HTTP), 0 failed |
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
 | Format | `cargo fmt --all --check` | clean |
 | Docs | `cargo doc --no-deps` | no warnings |
