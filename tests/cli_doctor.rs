@@ -26,6 +26,26 @@ fn json_of(output: &std::process::Output) -> serde_json::Value {
     }
 }
 
+/// The bundled example binds `127.0.0.1:8081`, which is the address an operator
+/// starts with — correct for the file, wrong for a test suite. `cargo test` runs
+/// this binary's cases in parallel, so two of them can probe that port at the
+/// same instant and the loser rightly reports "in use". That is an honest
+/// `warn` beside a live service, but it is not what "the example install is
+/// healthy" means, and it made this suite fail on a runner that happened to
+/// schedule the cases together. Pin an ephemeral port for the two cases that
+/// expect `0`: the bind check still runs, it just cannot collide with a sibling.
+fn run_example(args: &[&str]) -> std::process::Output {
+    match Command::new(env!("CARGO_BIN_EXE_recon"))
+        .args(args)
+        .env("RECON_BIND", "127.0.0.1:0")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => panic!("cannot run recon: {e}"),
+    }
+}
+
 /// A throwaway config rooted at the bundled mock fixture, so the checks never
 /// touch the network. `extra_server` is appended verbatim under `[server]`.
 fn config_with(name: &str, ledger_path: &str, extra_server: &str) -> std::path::PathBuf {
@@ -61,7 +81,7 @@ fixture = "fixtures/chain_mock.json"
 
 #[test]
 fn the_example_install_is_reported_healthy() {
-    let output = run(&["--config", "recon.example.toml", "doctor"]);
+    let output = run_example(&["--config", "recon.example.toml", "doctor"]);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -83,7 +103,7 @@ fn the_example_install_is_reported_healthy() {
 
 #[test]
 fn json_output_carries_the_exit_code_and_one_entry_per_check() {
-    let output = run(&[
+    let output = run_example(&[
         "--config",
         "recon.example.toml",
         "doctor",
