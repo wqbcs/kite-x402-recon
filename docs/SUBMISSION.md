@@ -109,16 +109,17 @@ Evidence supplied for registration review:
 | 2026-12-05 | `04cb4ca` | per-client rate limiting: `server.rate_limit_per_minute` (`RECON_RATE_LIMIT_PER_MINUTE`) spends `/api/v1/*` from a token bucket keyed on the transport peer, `429` + `Retry-After` plus `RateLimit-Limit/-Remaining/-Reset` on every metered response, probes and `/metrics` exempt, bounded client table (4096, ten-minute idle expiry, LRU eviction), injected clock so refill/cap/eviction are tested without sleeping; `src/rate_limit.rs` + the router middleware; 167-test count |
 | 2026-12-06 | `c65bf0e` | report fingerprint: every JSON report carries `fingerprint` (`sha256:` of the document without that member, keys sorted, compact) and `serve` repeats it in `X-Recon-Fingerprint`; SHA-256 implemented in-tree against the published vectors and the padding boundaries, a strip-and-recompute test plus an HTTP case that checks body and header agree, so a saved audit verifies with `python` and no recon; `text`/`markdown`/`csv`/`inspect` untouched; 172-test count |
 | 2026-12-07 | `9371b12` | paged capture with resumable checkpoints: any `eth_getLogs` page that comes back full is halved and re-read (a full page cannot be told from a capped one, so it is never written as complete), a block that alone fills the page exits `66` naming it, chunks are appended in ascending block order, `fsynced` and followed by an atomic `<out>.checkpoint.json` so `--resume` restarts at the first unstored block with the stored ids seeded (a transfer spanning two chunks stays one record), a resume refuses a different chain/token/receiver/range or a file that disagrees with its checkpoint, `--chunk-limit 1` is refused before any RPC call, and `capture`'s summary line now separates `blocks=…` from `receiver=`; 182-test count |
+| 2026-12-08 | `e1f2a4c` | `recon verify --report <file>`: recompute a report's digest from the file's own bytes (drop `fingerprint`, sorted compact JSON, SHA-256) and compare it with the member it carries, in a directory with no `recon.toml` and without an RPC — `0` the document that was produced, `1` the body changed after the digest was taken (both digests printed), `66` nothing can be proven (no member, a claim that is not `sha256:<64 lowercase hex>`, or not one JSON object), `74` unreadable; `--json` returns `{report, verdict, claimed, recomputed}`; the producer and the verifier now share `fingerprint::of_document`, with a test pinning that they cannot drift; `inspect`/CSV/exit-code matrix/HTTP headers untouched; 193-test count |
 
 ## 4. Test, build and lint results
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Tests | `cargo test --all-targets` | 182 passed (111 unit, 9 capture CLI, 5 doctor CLI, 9 scan CLI, 13 inspect CLI, 35 HTTP), 0 failed |
+| Tests | `cargo test --all-targets` | 193 passed (115 unit, 9 capture CLI, 5 doctor CLI, 9 scan CLI, 13 inspect CLI, 7 verify CLI, 35 HTTP), 0 failed |
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
 | Format | `cargo fmt --all --check` | clean |
 | Docs | `cargo doc --no-deps` | no warnings |
-| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `c65bf0e` (fingerprint, its docs and the 172-test count): <https://github.com/wqbcs/kite-x402-recon/actions/runs/47613917247> |
+| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `e1f2a4c` (verify, its docs and the 193-test count): <https://github.com/wqbcs/kite-x402-recon/actions/runs/47982055374> |
 
 ## 5. Runnable demonstration
 
