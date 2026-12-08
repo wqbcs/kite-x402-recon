@@ -153,6 +153,11 @@ It is an integrity check, not a signature: there is no key, so it proves the doc
 altered, not who produced it. `format=csv` carries no fingerprint; CSV is a spreadsheet export, and
 adding a column would break consumers that read the header row.
 
+`recon verify --report report.json` runs exactly this recipe against a file, prints the verdict and
+exit code (`0` unchanged, `1` edited, `66` no usable digest), and needs no config or RPC, so the
+check runs wherever the file landed. The four lines below stay the dependency-free version a
+reviewer can run without installing anything:
+
 ```python
 import hashlib, json
 doc = json.load(open("report.json"))

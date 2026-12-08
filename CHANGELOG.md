@@ -7,6 +7,19 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `recon verify --report <file>`: the check a third party runs on a report they received. It
+  recomputes the digest from the file's own bytes (drop `fingerprint`, sorted compact JSON, SHA-256)
+  and compares it with the member the document claims, in a directory with no `recon.toml` and
+  without touching an RPC: a report produced on another machine is verifiable where it landed.
+  Exit `0` when the file is the document that was produced, `1` when the body changed after the
+  digest was taken (the output names both digests), and `66` when nothing can be proven — no
+  fingerprint member, a claim that is not `sha256:<64 lowercase hex>`, or a file that is not one
+  JSON object. A missing file is `74`. `--json` emits `{report, verdict, claimed, recomputed}` so a
+  pipeline never parses prose. This closes the loop the fingerprint opened: producing one was
+  already free for any reader, but a caller who wanted to *check* one had to copy the recipe into
+  their own CI. Library: `fingerprint::of_document` / `verify_document` / `Verification`, which
+  work on a `serde_json::Value` because a received report has no typed struct behind it; the
+  producer and the verifier share one recipe, and a test pins that they cannot drift.
 - Paged capture with resumable checkpoints: `recon capture` no longer asks for a block range in one
   `eth_getLogs` call and trusts whatever comes back. A page that returns `--chunk-limit` transfers is
   split in half and re-read until every answer is short of the page, because `eth_getLogs` has no

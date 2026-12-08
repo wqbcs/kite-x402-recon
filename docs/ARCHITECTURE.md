@@ -37,7 +37,8 @@
 
 ```
 src/
-  main.rs        CLI (clap): probe / doctor / inspect / scan / capture / serve, logging to stderr
+  main.rs        CLI (clap): probe / doctor / verify / inspect / scan / capture / serve,
+                 logging to stderr
   lib.rs         module wiring + config → (chain, ledger, reconciler) builders
   model.rs       domain types + parsing helpers
   error.rs       ReconError taxonomy (no panics on untrusted input)
@@ -54,6 +55,9 @@ src/
   changes.rs     run history + report diff behind `/api/v1/changes` (no hashing, no deps)
   metrics.rs     Prometheus registry, counters/gauges for `/metrics`
   report.rs      text / json / markdown rendering + exit codes
+  fingerprint.rs SHA-256 (FIPS 180-4, in-tree) + the report recipe: `document` writes the
+                 member, `of_document`/`verify_document` recompute it from a received
+                 `serde_json::Value`, so the producer and the verifier cannot drift
   server.rs      axum router, bearer auth, AppState; `AppState::refresh` (request or schedule
                  trigger, one window, one run), `watch_loop` for `serve --watch`,
                  `enforce_rate_limit` (per-peer budget on `/api/v1/*`, exempting probes)
@@ -68,6 +72,7 @@ tests/
   cli_scan.rs       black-box CLI runs against fixtures (JSON, strict exit codes)
   cli_capture.rs    black-box capture → scan round trip
   cli_doctor.rs     black-box doctor: healthy = 0, warning = 1, broken ledger = 2
+  cli_verify.rs     black-box verify: unchanged = 0, edited = 1, no digest = 66, absent = 74
   http_api.rs       router tests: health, auth, report shape
 docs/
 ```

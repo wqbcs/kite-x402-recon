@@ -1032,6 +1032,76 @@ reads are what catch a reverted settlement); a page larger than the node's own c
 providers silently cap below the requested `limit`, which looks exactly like a complete answer); or
 that `66` means the block is unreadable — it means *this* page cannot prove it.
 
+## Verify: the receiver's check, run where the file landed (2026-12-08)
+
+The report is produced once, then checked from a directory that holds no `recon.toml`, by `recon`
+itself and by `python` alone:
+
+```
+recon --config recon.example.toml scan --format json --out report.json
+# exit 1 (the fixture contains differences), report written
+
+cd <empty directory>
+recon verify --report report.json
+fingerprint ok  report.json  sha256:80e41122c6139eb11af14443951ef360db7a75d8586d046375443cdabde33812
+# exit 0
+
+recon verify --report report.json --json
+{"claimed":"sha256:80e41122…e33812","recomputed":"sha256:80e41122…e33812","report":"report.json","verdict":"ok"}
+# exit 0
+```
+
+The published recipe, in a language that shares no code with this program:
+
+```
+python recheck.py
+python  sha256:80e41122c6139eb11af14443951ef360db7a75d8586d046375443cdabde33812
+claimed sha256:80e41122c6139eb11af14443951ef360db7a75d8586d046375443cdabde33812
+same    True
+```
+
+One edited number (`"chain_tip": 1000` → `1001`) in the same file:
+
+```
+recon verify --report tampered.json
+fingerprint mismatch  tampered.json
+claimed     sha256:80e41122c6139eb11af14443951ef360db7a75d8586d046375443cdabde33812
+recomputed  sha256:df9324f527bf46b5747061281fb8d3ed81adf06591b25860b8aa3e9b465d7f06
+# exit 1
+```
+
+The digest member removed (a report from before the fingerprint existed):
+
+```
+recon verify --report stripped.json
+fingerprint unverifiable  stripped.json
+reason      the document carries no fingerprint member
+recomputed  sha256:80e41122c6139eb11af14443951ef360db7a75d8586d046375443cdabde33812
+# exit 66
+```
+
+A file that was never produced:
+
+```
+recon verify --report absent.json
+ERROR recon: cannot read absent.json: 系统找不到指定的文件。 (os error 2)
+# exit 74
+```
+
+Raw capture: `%TEMP%\recon_verify_demo\` (`report.json`, `tampered.json`, `stripped.json`,
+`recheck.py`).
+
+What it proves: the producer and the verifier apply one recipe — the digest `recon` writes is the
+one `recon verify` recomputes from the file, and the one `hashlib` computes from the same bytes; the
+check needs nothing but the file (no config, no RPC, no network); a single edited number is caught
+and both digests are printed, so the reader can see which one moved; a document without a digest is
+reported as unverifiable rather than forged, which is a different answer and a different exit code.
+
+What it does **not** prove: that the evidence is true. Anyone can edit a report and recompute a
+matching digest — no key is involved, so `ok` means "this document has not changed since it was
+written", not "this document was written by somebody you trust". It also does not re-audit: run
+`scan` for that, and expect a new digest, because the window, the tip and the run id are inside it.
+
 
 - No write path, no key handling, no UI, no settlement retry.
 - Mainnet presets exist but are not exercised by CI; verify the contract and decimals yourself.

@@ -320,6 +320,42 @@ Rules the output obeys:
 - Nothing is written, repaired or retried. A read-only auditor that edits what it observes is no
   longer evidence.
 
+## `recon verify`
+
+```bash
+recon verify --report report.json          # the file somebody sent you
+recon verify --report report.json --json   # one object, for a CI step
+```
+
+Recomputes the report's fingerprint from the file's own bytes and compares it with the
+`fingerprint` member it carries. This command reads nothing else: no `recon.toml`, no RPC, no
+network. A report produced on another machine, saved by a colleague or attached to a ticket is
+verifiable exactly where it landed, which is the point of publishing the recipe at all.
+
+The recipe is the one the report itself documents (and the one in [`docs/API.md`](API.md)), so any
+tool can produce the same value without trusting this binary:
+
+```bash
+python -c 'import hashlib,json,sys; d=json.load(sys.stdin); d.pop("fingerprint",None); print("sha256:"+hashlib.sha256(json.dumps(d,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest())' < report.json
+```
+
+Three answers, because there are three different actions:
+
+| Output | Exit | Meaning |
+| --- | --- | --- |
+| `fingerprint ok  <path>  sha256:…` | 0 | This file is the document that was produced. |
+| `fingerprint mismatch  <path>`, then `claimed` and `recomputed` | 1 | The body changed after the digest was taken. Stop and ask who edited it. |
+| `fingerprint unverifiable  <path>`, a `reason`, then the digest of what is there | 66 | No usable `sha256:…` claim — a report from before one existed, a malformed claim, or a file that is not one JSON object. This is not a forgery verdict. |
+
+`--json` prints one object, `{report, verdict, claimed, recomputed}`, with `verdict` one of `ok`,
+`mismatch`, `unverifiable`, so a pipeline never has to parse prose. `claimed` is `null` when the
+document carries no member (or a non-string one).
+
+What it does not do: it does not re-audit the evidence. A fingerprint proves the document did not
+change after it was written; it says nothing about whether the chain agreed with it. Re-run `scan`
+for that — and expect a different fingerprint, because the searched window, the tip and the run id
+are part of the document.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -327,12 +363,12 @@ Rules the output obeys:
 | 0 | Clean: no class selected through `--fail-on` is present (pending is allowed unless asked for). |
 | 1 | At least one selected finding class is present: `differences` (`mismatched`/`failed`), `orphans` or `unknown`; for `doctor`, warnings only (advisory, nothing failed). |
 | 2 | `pending` is selected (`--strict` or `--fail-on pending`) and at least one record is still pending; for `inspect`, one of the asked records is `pending` or `unknown`; for `doctor`, at least one check failed. |
-| 66 | `inspect`: the ledger does not carry one of the asked transactions (no input); `capture`: one block alone filled the query page, so the range cannot be proven complete. |
+| 66 | `inspect`: the ledger does not carry one of the asked transactions (no input); `capture`: one block alone filled the query page, so the range cannot be proven complete; `verify`: the file carries no usable fingerprint, so nothing can be proven about it. |
 | 69 | Chain/RPC failure. |
 | 70 | Internal failure (serialisation, server crash). |
 | 71 | Cannot bind the API address. |
 | 73 | Cannot write `--out`. |
-| 74 | Cannot write to stdout. |
+| 74 | Cannot read the `--report` file, or cannot write to stdout. |
 | 78 | Configuration invalid or unreadable. |
 
 The default gate is `differences`, which is the documented `0/1/2` contract: a run that only has

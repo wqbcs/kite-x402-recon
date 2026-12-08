@@ -10,8 +10,8 @@ use kite_x402_recon::config::Config;
 use kite_x402_recon::model::{format_unix, now_unix};
 use kite_x402_recon::server::{router, AppState};
 use kite_x402_recon::{
-    alerts, capture, chain_from_config, ledger_from_config, lookup, metrics, mode_label, model,
-    reconciler_from_config, report,
+    alerts, capture, chain_from_config, fingerprint, ledger_from_config, lookup, metrics,
+    mode_label, model, reconciler_from_config, report,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -126,6 +126,23 @@ enum Command {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
+    /// Recompute a report's fingerprint and compare it with the one it carries.
+    ///
+    /// The recipe is the one the report itself documents: drop the
+    /// `fingerprint` member, serialise as sorted compact JSON, SHA-256. Exit 0
+    /// when the document is the one that was produced, 1 when its body changed
+    /// after the digest was taken, and 66 when the file cannot answer (no
+    /// fingerprint member, or not a JSON object). Reads the file only: no
+    /// config, no chain, no network.
+    Verify {
+        /// JSON report written by `scan --format json` — or the copy of one
+        /// that arrived from somebody else, which is the point.
+        #[arg(long)]
+        report: PathBuf,
+        /// Emit one JSON object instead of lines of text.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -194,6 +211,12 @@ fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> ExitCode {
+    // `verify` reads a file and nothing else. Loading a config or opening a
+    // chain here would make a report that came from another machine
+    // unverifiable on this one for reasons that have nothing to do with it.
+    if let Command::Verify { report, json } = &cli.command {
+        return verify_report(report, *json);
+    }
     let path = cli.config.or_else(default_config_path);
     let config = match Config::load(path.as_deref()) {
         Ok(config) => config,
@@ -267,6 +290,10 @@ async fn run(cli: Cli) -> ExitCode {
             format,
             at_block,
         } => inspect(&config, chain, &transaction, format, at_block).await,
+        // Unreachable: `verify` returns above, before a config or a chain exists.
+        // Kept as a real call so the arm still means what it says if that
+        // early return ever moves.
+        Command::Verify { report, json } => verify_report(&report, json),
     }
 }
 
@@ -1224,4 +1251,100 @@ fn write_stdout(text: &str) -> std::io::Result<()> {
     let mut out = std::io::stdout();
     out.write_all(text.as_bytes())?;
     out.flush()
+}
+
+/// Verify a received report document against the fingerprint it carries.
+///
+/// The answer has three shapes because there are three actions: the document is
+/// the one that was produced (`0`), it changed after the digest was taken (`1`,
+/// stop and ask who edited it), or it cannot answer at all (`66`, do not call
+/// it forged — an older report simply has no digest to compare).
+fn verify_report(path: &std::path::Path, json: bool) -> ExitCode {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            tracing::error!("cannot read {}: {e}", path.display());
+            return ExitCode::from(74);
+        }
+    };
+    let document = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(document) => document,
+        Err(e) => {
+            tracing::error!("{} is not a JSON document: {e}", path.display());
+            return ExitCode::from(66);
+        }
+    };
+    if !document.is_object() {
+        tracing::error!(
+            "{} is not a report: expected one JSON object at the top level",
+            path.display()
+        );
+        return ExitCode::from(66);
+    }
+    let verification = match fingerprint::verify_document(&document) {
+        Ok(verification) => verification,
+        Err(e) => {
+            tracing::error!("cannot recompute the fingerprint: {e}");
+            return ExitCode::from(70);
+        }
+    };
+
+    let (verdict, code) = if verification.matches() {
+        ("ok", 0)
+    } else if verification.claims_a_digest() {
+        ("mismatch", 1)
+    } else {
+        ("unverifiable", 66)
+    };
+
+    let text = if json {
+        serde_json::json!({
+            "report": path.display().to_string(),
+            "verdict": verdict,
+            "claimed": verification.claimed,
+            "recomputed": verification.recomputed,
+        })
+        .to_string()
+    } else {
+        let mut first = format!("fingerprint {verdict}  {}", path.display());
+        if verdict == "ok" {
+            // A pass still names the digest it matched: "this file is that
+            // report" is only checkable when the report is named.
+            first.push_str("  ");
+            first.push_str(&verification.recomputed);
+        }
+        let mut lines = vec![first];
+        match verdict {
+            "ok" => {}
+            "mismatch" => {
+                if let Some(claimed) = &verification.claimed {
+                    lines.push(format!("claimed     {claimed}"));
+                }
+                lines.push(format!("recomputed  {}", verification.recomputed));
+            }
+            _ => {
+                match &verification.claimed {
+                    Some(claimed) => {
+                        lines.push(format!("claimed     {claimed}"));
+                        lines.push(
+                            "reason      the fingerprint is not sha256:<64 lowercase hex digits>"
+                                .to_string(),
+                        );
+                    }
+                    None => lines
+                        .push("reason      the document carries no fingerprint member".to_string()),
+                }
+                lines.push(format!("recomputed  {}", verification.recomputed));
+            }
+        }
+        lines.join("\n")
+    };
+
+    match write_stdout(&format!("{text}\n")) {
+        Ok(()) => ExitCode::from(code),
+        Err(e) => {
+            tracing::error!("cannot write to stdout: {e}");
+            ExitCode::from(74)
+        }
+    }
 }

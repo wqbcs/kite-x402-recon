@@ -136,6 +136,74 @@ pub fn document(report: &Report) -> Result<(Value, String)> {
     Ok((value, fingerprint))
 }
 
+/// Recompute the fingerprint of a JSON document a caller received.
+///
+/// This is the same recipe [`document`] applies while producing a report, but
+/// it takes a [`Value`] instead of a [`Report`]: a report that travelled through
+/// another program, a text editor or a log sink and came back has no typed
+/// struct to deserialise into, and refusing to check exactly those files would
+/// make the fingerprint useless. The `fingerprint` member is removed before
+/// hashing, so a document carrying its own digest verifies by itself.
+pub fn of_document(value: &Value) -> Result<String> {
+    let mut canonical = value.clone();
+    if let Some(object) = canonical.as_object_mut() {
+        object.remove("fingerprint");
+    }
+    Ok(sha256_hex(&serde_json::to_vec(&canonical)?))
+}
+
+/// What a received document claims about itself, next to what it actually is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verification {
+    /// The `fingerprint` member, when the document carries one as a string.
+    pub claimed: Option<String>,
+    /// The digest recomputed from this document's own bytes.
+    pub recomputed: String,
+}
+
+impl Verification {
+    /// Whether the document's claim is well formed and equals the recomputation.
+    #[must_use]
+    pub fn matches(&self) -> bool {
+        well_formed(self.claimed.as_deref()) && self.claimed.as_deref() == Some(&self.recomputed)
+    }
+
+    /// Whether the document carries a string that looks like a digest at all.
+    ///
+    /// Kept apart from [`Self::matches`] so a caller can say "this report has no
+    /// fingerprint" instead of "this report was tampered with": the two call for
+    /// different actions, and a missing member is the common case for reports
+    /// written before one existed.
+    #[must_use]
+    pub fn claims_a_digest(&self) -> bool {
+        well_formed(self.claimed.as_deref())
+    }
+}
+
+/// `sha256:` followed by 64 lowercase hex digits, nothing else.
+fn well_formed(value: Option<&str>) -> bool {
+    let Some(rest) = value.and_then(|value| value.strip_prefix(PREFIX)) else {
+        return false;
+    };
+    rest.len() == 64
+        && rest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Verify a received report document: recompute its digest and compare it with
+/// the `fingerprint` member it carries.
+pub fn verify_document(value: &Value) -> Result<Verification> {
+    let claimed = value
+        .get("fingerprint")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(Verification {
+        claimed,
+        recomputed: of_document(value)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,5 +334,88 @@ mod tests {
             Err(e) => panic!("{e}"),
         };
         assert_ne!(original, with_run);
+    }
+
+    fn published_document() -> (Value, String) {
+        match document(&report()) {
+            Ok(pair) => pair,
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// The producer and the verifier must apply one recipe, not two. If
+    /// `document` hashed something `of_document` would not reproduce, every
+    /// report this program writes would fail its own check.
+    #[test]
+    fn a_document_the_producer_wrote_verifies_against_its_member() {
+        let (document, fingerprint) = published_document();
+        let verification = match verify_document(&document) {
+            Ok(verification) => verification,
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(verification.claimed.as_deref(), Some(fingerprint.as_str()));
+        assert!(verification.matches(), "{verification:?}");
+        assert!(verification.claims_a_digest());
+    }
+
+    #[test]
+    fn one_edited_byte_is_reported_as_a_mismatch() {
+        let (mut document, fingerprint) = published_document();
+        document["chain_tip"] = Value::from(1001_u64);
+        let verification = match verify_document(&document) {
+            Ok(verification) => verification,
+            Err(e) => panic!("{e}"),
+        };
+        // The claim is untouched and still well formed; only the body moved.
+        assert_eq!(verification.claimed.as_deref(), Some(fingerprint.as_str()));
+        assert!(!verification.matches());
+        assert!(verification.claims_a_digest());
+    }
+
+    /// A report from before the fingerprint existed is not a forgery. It has to
+    /// be reported as unverifiable, which is a different answer and a different
+    /// exit code at the call site.
+    #[test]
+    fn a_document_without_the_member_is_unverifiable_not_mismatched() {
+        let (mut document, _) = published_document();
+        document
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("report document is not an object"))
+            .remove("fingerprint");
+        let verification = match verify_document(&document) {
+            Ok(verification) => verification,
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(verification.claimed, None);
+        assert!(!verification.matches());
+        assert!(!verification.claims_a_digest());
+        // The recomputation still names what the document is.
+        assert!(verification.recomputed.starts_with(PREFIX));
+    }
+
+    #[test]
+    fn only_a_sha256_prefixed_lowercase_digest_counts() {
+        let (mut document, fingerprint) = published_document();
+        let hex = fingerprint.trim_start_matches(PREFIX);
+        for bad in [
+            hex.to_string(),
+            format!("sha256:{}", hex.to_uppercase()),
+            format!("sha-256:{hex}"),
+            format!("sha256:{hex}0"),
+            format!("sha256:{}", &hex[..63]),
+            format!("sha256:{hex} "),
+            String::new(),
+        ] {
+            document["fingerprint"] = Value::String(bad.clone());
+            let verification = match verify_document(&document) {
+                Ok(verification) => verification,
+                Err(e) => panic!("{e}"),
+            };
+            assert!(
+                !verification.claims_a_digest(),
+                "{bad:?} must not look like a digest"
+            );
+            assert!(!verification.matches(), "{bad:?} must not verify");
+        }
     }
 }
