@@ -327,3 +327,115 @@ fn fail_on_duplicates_is_its_own_gate() {
     assert_eq!(scan(&["--fail-on", "any"]).status.code(), Some(1));
     assert_eq!(scan(&["--fail-on", "none"]).status.code(), Some(0));
 }
+
+#[test]
+fn an_explicit_range_replaces_the_search_window() {
+    // `capture --from-block 990 --to-block 995` writes a ledger covering those
+    // blocks; `scan` on the same range must judge exactly those blocks. Before
+    // this, scan searched `lookback_blocks` back from the tip and reported the
+    // transfers outside the capture window as orphans.
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "scan",
+        "--format",
+        "json",
+        "--from-block",
+        "990",
+        "--to-block",
+        "995",
+    ]);
+    let report = json_of(&output);
+
+    assert_eq!(report["search"]["from_block"], 990);
+    assert_eq!(report["search"]["to_block"], 995);
+    assert_eq!(report["search"]["lookback_blocks"], 5);
+    assert!(
+        report["search"]["block_seconds"].is_null(),
+        "an explicit range is not re-derived from the clock"
+    );
+    // The chain tip is still reported as-is; only the judged window moved.
+    assert_eq!(report["chain_tip"], 1000);
+    assert_eq!(report["anchored"], false);
+
+    // Confirmations stop at the range's upper end: block 990 at to_block 995.
+    let inside = report["records"]
+        .as_array()
+        .and_then(|records| records.iter().find(|item| item["id"] == "inv_ok"))
+        .cloned()
+        .unwrap_or_else(|| panic!("inv_ok missing from {report}"));
+    assert_eq!(inside["outcome"], "matched");
+    assert_eq!(inside["confirmations"], 6);
+
+    // A receipt at 998 is outside the range. It is neither a payment nor a
+    // failure in this audit, and the 999 transfer is not an orphan of it either.
+    let outside: Vec<&str> = report["records"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["outcome"] == "unknown")
+        .filter_map(|item| item["reason"].as_str())
+        .filter(|reason| reason.contains("outside the audited range 990..=995"))
+        .collect();
+    assert_eq!(outside.len(), 1, "{report}");
+    assert_eq!(report["summary"]["failed"], 0);
+    assert_eq!(report["orphans"].as_array().map(Vec::len), Some(0));
+}
+
+#[test]
+fn half_or_impossible_ranges_are_refused_before_any_rpc() {
+    // These fail on argument validation (78), not on a chain call: a range is a
+    // pair, ordered, 1-based, and it cannot reach past the tip.
+    let cases: &[(&[&str], &str)] = &[
+        (&["--from-block", "990"], "must be given together"),
+        (&["--to-block", "995"], "must be given together"),
+        (
+            &["--from-block", "995", "--to-block", "990"],
+            "--from-block must be 1..=--to-block",
+        ),
+        (
+            &["--from-block", "0", "--to-block", "10"],
+            "--from-block must be 1..=--to-block",
+        ),
+        (
+            &["--from-block", "990", "--to-block", "5000"],
+            "--to-block is ahead of the chain tip",
+        ),
+    ];
+    for (args, needle) in cases {
+        let output = Command::new(env!("CARGO_BIN_EXE_recon"))
+            .args(["--config", "recon.example.toml", "scan"])
+            .args(*args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output();
+        let output = match output {
+            Ok(output) => output,
+            Err(e) => panic!("cannot run recon: {e}"),
+        };
+        assert_eq!(
+            output.status.code(),
+            Some(78),
+            "args {args:?} must be a configuration error"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stderr.contains(needle) || stdout.contains(needle),
+            "args {args:?}: expected {needle:?} in:\n{stderr}{stdout}"
+        );
+    }
+
+    // A range and an anchored window are two answers to the same question.
+    let both = run(&[
+        "--config",
+        "recon.example.toml",
+        "scan",
+        "--from-block",
+        "990",
+        "--to-block",
+        "995",
+        "--at-block",
+        "1000",
+    ]);
+    assert_eq!(both.status.code(), Some(2), "clap rejects the combination");
+}

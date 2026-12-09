@@ -61,6 +61,15 @@ enum Command {
         /// can be replayed with the same range and verdicts.
         #[arg(long)]
         at_block: Option<u64>,
+        /// Audit exactly these blocks instead of the trailing window. Both ends
+        /// are inclusive and absolute, so a ledger rebuilt with
+        /// `capture --from-block … --to-block …` lines up exactly. Give both,
+        /// and no more than the tip.
+        #[arg(long, conflicts_with_all = ["align_window", "at_block"])]
+        from_block: Option<u64>,
+        /// Upper end of `--from-block`, inclusive. Given together with it.
+        #[arg(long, conflicts_with_all = ["align_window", "at_block"])]
+        to_block: Option<u64>,
     },
     /// Write a ledger file from the token transfers a block range contains.
     Capture {
@@ -249,6 +258,8 @@ async fn run(cli: Cli) -> ExitCode {
             out,
             align_window,
             at_block,
+            from_block,
+            to_block,
         } => {
             scan(
                 &config,
@@ -257,7 +268,7 @@ async fn run(cli: Cli) -> ExitCode {
                 gate_from(&fail_on, strict),
                 out.as_deref(),
                 align_window,
-                at_block,
+                window_from(at_block, from_block, to_block),
             )
             .await
         }
@@ -365,6 +376,28 @@ async fn probe(config: &Config, chain: &(dyn ChainClient + Send + Sync), json: b
     }
 }
 
+/// How `scan` is told which blocks to judge. The CLI keeps three separate
+/// flags because that is what people type, but one value travels: a pass either
+/// takes the configured trailing window, anchors at a past tip, or names both
+/// ends of the range it wants audited.
+#[derive(Clone, Copy, Debug)]
+enum WindowArg {
+    Trailing,
+    AtBlock(u64),
+    BlockRange(u64, u64),
+    /// Only one end of a range was typed; rejected before any RPC.
+    HalfRange,
+}
+
+fn window_from(at_block: Option<u64>, from_block: Option<u64>, to_block: Option<u64>) -> WindowArg {
+    match (at_block, from_block, to_block) {
+        (Some(at), _, _) => WindowArg::AtBlock(at),
+        (None, Some(from), Some(to)) => WindowArg::BlockRange(from, to),
+        (None, Some(_), None) | (None, None, Some(_)) => WindowArg::HalfRange,
+        (None, None, None) => WindowArg::Trailing,
+    }
+}
+
 async fn scan(
     config: &Config,
     chain: std::sync::Arc<dyn ChainClient + Send + Sync>,
@@ -372,7 +405,7 @@ async fn scan(
     gate: report::Gate,
     out: Option<&std::path::Path>,
     align_window: bool,
-    at_block: Option<u64>,
+    window: WindowArg,
 ) -> ExitCode {
     let ledger = match ledger_from_config(config) {
         Ok(ledger) => ledger,
@@ -387,7 +420,41 @@ async fn scan(
         // single run, because an operator passing it means what it says.
         reconciler = reconciler.with_alignment(true);
     }
-    if let Some(block) = at_block {
+    match window {
+        WindowArg::BlockRange(from, to) => {
+            if from < 1 || from > to {
+                tracing::error!(
+                    from_block = from,
+                    to_block = to,
+                    "--from-block must be 1..=--to-block"
+                );
+                return ExitCode::from(78);
+            }
+            let tip = match chain.tip().await {
+                Ok(tip) => tip,
+                Err(e) => {
+                    tracing::error!("cannot verify --to-block against the chain: {e}");
+                    return ExitCode::from(69);
+                }
+            };
+            if to > tip {
+                tracing::error!(to_block = to, tip, "--to-block is ahead of the chain tip");
+                return ExitCode::from(78);
+            }
+            reconciler = reconciler.with_block_range(from, to);
+        }
+        WindowArg::HalfRange => {
+            // Half a range would silently fall back to a trailing window the
+            // caller did not ask for, and then the report would name blocks
+            // nobody chose.
+            tracing::error!(
+                "--from-block and --to-block must be given together: an explicit range names both ends"
+            );
+            return ExitCode::from(78);
+        }
+        WindowArg::Trailing | WindowArg::AtBlock(_) => {}
+    }
+    if let WindowArg::AtBlock(block) = window {
         if block == 0 {
             tracing::error!("--at-block must be at least 1");
             return ExitCode::from(78);

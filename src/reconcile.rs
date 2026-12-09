@@ -37,6 +37,11 @@ pub struct Reconciler {
     /// Audit as of this block instead of the chain tip, so a past window can be
     /// re-checked later and produce the same verdicts.
     anchor_tip: Option<u64>,
+    /// Audit exactly these blocks instead of the trailing window. Both ends are
+    /// inclusive and absolute, which is what a ledger rebuilt from a block range
+    /// (or a support ticket naming one) can be compared with; a trailing
+    /// "last N minutes" window can never line up with it.
+    block_range: Option<(u64, u64)>,
     /// Filled in when alignment ran, so the report can state the measurement it
     /// used instead of only the resulting range.
     measured_block_seconds: Option<u64>,
@@ -59,6 +64,7 @@ impl std::fmt::Debug for Reconciler {
             .field("lookback_blocks", &self.lookback_blocks)
             .field("align_window", &self.align_window)
             .field("anchor_tip", &self.anchor_tip)
+            .field("block_range", &self.block_range)
             .field("max_records", &self.max_records)
             .field("mode", &self.mode)
             .finish_non_exhaustive()
@@ -87,6 +93,7 @@ impl Reconciler {
             max_records: max_records.max(1),
             align_window: false,
             anchor_tip: None,
+            block_range: None,
             measured_block_seconds: None,
             clock: Arc::new(Mutex::new(Vec::new())),
             mode: mode.into(),
@@ -139,13 +146,40 @@ impl Reconciler {
         self
     }
 
+    /// Audit exactly `from..=to` instead of the trailing window.
+    ///
+    /// This is for the questions that name a range: a ledger rebuilt by
+    /// `capture --from-block … --to-block …`, an incident ticket quoting block
+    /// numbers, or a re-check of the same range next week. A trailing window
+    /// derived from `window_minutes` cannot line up with any of them, and a
+    /// mismatch of one block at the edge reads as a missing payment.
+    ///
+    /// With an explicit range the recorded `observed` timestamps no longer decide
+    /// whether a record is "too old" to audit: the range itself says which blocks
+    /// are in scope, and a record whose transfer landed outside it is reported as
+    /// outside the range rather than as a payment that never happened.
+    pub fn with_block_range(mut self, from: u64, to: u64) -> Self {
+        self.block_range = Some((from.max(1), to));
+        self
+    }
+
+    /// The block range this pass judges against, with `to` clamped to the tip.
+    fn search_range(&self, tip: u64) -> (u64, u64) {
+        match self.block_range {
+            Some((from, to)) => (from.min(tip), to.min(tip)),
+            None => (tip.saturating_sub(self.lookback_blocks), tip),
+        }
+    }
+
     /// Resolve the block range for this pass, measuring the chain when aligned.
     ///
     /// A failed measurement must not fail the audit: falling back to the
     /// configured lookback keeps the run useful and the report still states the
     /// range it used.
     async fn effective(self) -> Self {
-        if !self.align_window {
+        if !self.align_window || self.block_range.is_some() {
+            // An explicit range is the window; measuring a trailing one would
+            // only replace a range the caller stated with a range it did not.
             return self;
         }
         let tip = match self.anchor_tip {
@@ -233,10 +267,14 @@ impl Reconciler {
     }
 
     async fn pass(&self, ledger: &(dyn LedgerSource + Send + Sync), now: i64) -> Result<Report> {
-        let tip = match self.anchor_tip {
+        let chain_tip = match self.anchor_tip {
             Some(block) => block,
             None => self.chain.tip().await?,
         };
+        // With an explicit range the upper bound is the audit's "now": an old
+        // block must not borrow confirmations it did not have when that range
+        // closed, and a transfer after it is not part of the question.
+        let (from_block, to_block) = self.search_range(chain_tip);
         let mut records = ledger.fetch().await?;
         records.truncate(self.max_records);
 
@@ -246,7 +284,7 @@ impl Reconciler {
         let mut claimed: HashMap<String, String> = HashMap::new();
 
         for record in &records {
-            let mut finding = self.evaluate(record, tip, now).await;
+            let mut finding = self.evaluate(record, to_block, now).await;
             if let Some(hash) = finding.tx_hash.clone() {
                 let key = hash.to_ascii_lowercase();
                 if let Some(first_id) = claimed.get(&key) {
@@ -264,7 +302,7 @@ impl Reconciler {
             findings.push(finding);
         }
 
-        let orphans = self.orphans(tip, &consumed).await?;
+        let orphans = self.orphans(to_block, &consumed).await?;
         summary.orphans = orphans.len();
 
         Ok(Report {
@@ -274,12 +312,18 @@ impl Reconciler {
             generated_at: format_unix(now),
             run_id: None,
             window_minutes: self.window_minutes,
-            chain_tip: tip,
+            chain_tip,
             anchored: self.anchor_tip.is_some(),
             search: SearchWindow {
-                from_block: tip.saturating_sub(self.lookback_blocks),
-                to_block: tip,
-                lookback_blocks: self.lookback_blocks,
+                from_block,
+                to_block,
+                lookback_blocks: match self.block_range {
+                    Some(_) => to_block.saturating_sub(from_block),
+                    // The trailing window keeps reporting the configured depth,
+                    // even when the chain is younger than it: that is the
+                    // escape hatch operators set in config.
+                    None => self.lookback_blocks,
+                },
                 block_seconds: self.measured_block_seconds,
             },
             summary,
@@ -362,9 +406,12 @@ impl Reconciler {
             }
         };
         // Mock fixtures are frozen recordings, so their timestamps are old by
-        // design; only live runs enforce the freshness window.
+        // design; only live runs enforce the freshness window. An explicit block
+        // range replaces that window: it names the blocks in scope, so a record
+        // whose transfer landed outside it is reported as outside the range
+        // (below) instead of as a payment that is too old to audit.
         let window_start = now - i64::try_from(self.window_minutes).unwrap_or(0) * 60;
-        if self.mode != "mock" && observed < window_start {
+        if self.mode != "mock" && self.block_range.is_none() && observed < window_start {
             finding.reason = format!(
                 "record is older than the {} minute window",
                 self.window_minutes
@@ -417,6 +464,9 @@ impl Reconciler {
                 return;
             }
         };
+        if self.outside_audited_range(finding, &receipt, tip) {
+            return;
+        }
         finding.block_number = Some(receipt.block_number);
         if !receipt.status {
             finding.outcome = Outcome::Failed;
@@ -424,6 +474,32 @@ impl Reconciler {
             return;
         }
         self.judge_receipt(finding, &receipt, expected, tip);
+    }
+
+    /// An explicit range is a question about those blocks. A receipt that
+    /// settled before or after them is not a payment in this audit, and
+    /// counting its confirmations against this range's tip would be a number
+    /// nobody asked for. Returns true when the receipt is outside the range,
+    /// having recorded why.
+    fn outside_audited_range(
+        &self,
+        finding: &mut ReconciledRecord,
+        receipt: &Receipt,
+        tip: u64,
+    ) -> bool {
+        if self.block_range.is_none() {
+            return false;
+        }
+        let (from_block, to_block) = self.search_range(tip);
+        if receipt.block_number >= from_block && receipt.block_number <= to_block {
+            return false;
+        }
+        finding.block_number = Some(receipt.block_number);
+        finding.reason = format!(
+            "transaction settled at block {}, outside the audited range {from_block}..={to_block}",
+            receipt.block_number
+        );
+        true
     }
 
     /// Shared receipt judgement used by both the hash path and the search path.
@@ -434,6 +510,9 @@ impl Reconciler {
         expected: u128,
         tip: u64,
     ) {
+        if self.outside_audited_range(finding, receipt, tip) {
+            return;
+        }
         let payer = finding.payer.as_deref();
         let to_receiver: Vec<&Transfer> = receipt
             .logs
@@ -491,13 +570,13 @@ impl Reconciler {
         tip: u64,
         observed: i64,
     ) {
-        let from_block = tip.saturating_sub(self.lookback_blocks);
+        let (from_block, to_block) = self.search_range(tip);
         let query = TransferQuery {
             token: self.token.clone(),
             from: payer.map(|p| p.to_string()),
             to: self.receiver.clone(),
             from_block,
-            to_block: tip,
+            to_block,
             limit: 200,
         };
         let transfers = match self.chain.find_transfers(query).await {
@@ -518,9 +597,13 @@ impl Reconciler {
         match candidates.len() {
             0 => {
                 finding.outcome = Outcome::Pending;
+                let where_ = if self.block_range.is_some() {
+                    format!("in blocks {from_block}..={to_block}")
+                } else {
+                    format!("in the last {} blocks", self.lookback_blocks)
+                };
                 finding.reason = format!(
-                    "no Transfer to the receiver at or above {expected} atomic units in the last {} blocks ({} at {})",
-                    self.lookback_blocks,
+                    "no Transfer to the receiver at or above {expected} atomic units {where_} ({} at {})",
                     format_unix(observed),
                     observed
                 );
@@ -554,7 +637,7 @@ impl Reconciler {
     }
 
     async fn orphans(&self, tip: u64, consumed: &HashSet<String>) -> Result<Vec<OrphanTransfer>> {
-        let from_block = tip.saturating_sub(self.lookback_blocks);
+        let (from_block, to_block) = self.search_range(tip);
         let transfers = self
             .chain
             .find_transfers(TransferQuery {
@@ -562,7 +645,7 @@ impl Reconciler {
                 from: None,
                 to: self.receiver.clone(),
                 from_block,
-                to_block: tip,
+                to_block,
                 limit: MAX_ORPHANS * 2,
             })
             .await?;
@@ -1132,5 +1215,171 @@ mod tests {
         };
         assert_eq!(narrow.orphans.len(), 1);
         assert_eq!(narrow.orphans[0].tx_hash, recent);
+    }
+
+    /// An explicit range is the question: "were these blocks paid?" A transfer
+    /// at 999 is not an answer to a 990..=995 audit, and charging the ledger for
+    /// it would read as a payment that went missing.
+    #[test]
+    fn an_explicit_range_judges_only_the_blocks_it_names() {
+        let late = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let reverted = "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+        let chain = in_memory(
+            2368,
+            1_000,
+            vec![
+                (
+                    HASH.to_string(),
+                    Receipt {
+                        status: true,
+                        block_number: 990,
+                        logs: vec![transfer(HASH, 990, PAYER, RECEIVER, 10_000)],
+                    },
+                ),
+                (
+                    late.to_string(),
+                    Receipt {
+                        status: true,
+                        block_number: 999,
+                        logs: vec![transfer(late, 999, PAYER, RECEIVER, 10_000)],
+                    },
+                ),
+                (
+                    reverted.to_string(),
+                    Receipt {
+                        status: false,
+                        block_number: 998,
+                        logs: vec![],
+                    },
+                ),
+            ],
+            vec![
+                transfer(HASH, 990, PAYER, RECEIVER, 10_000),
+                transfer(late, 999, PAYER, RECEIVER, 10_000),
+            ],
+        );
+        let ledger = MemoryLedger::new(vec![
+            record("inv_in", "10000", Some(HASH)),
+            record("inv_after", "10000", Some(late)),
+            record("inv_reverted", "10000", Some(reverted)),
+        ]);
+        let report = block_on(
+            reconciler(chain, 1)
+                .with_block_range(990, 995)
+                .report(&ledger, now()),
+        );
+        let report = match report {
+            Ok(r) => r,
+            Err(e) => panic!("reconcile failed: {e}"),
+        };
+
+        // The report states the range it judged and still names the real tip.
+        assert_eq!(report.search.from_block, 990);
+        assert_eq!(report.search.to_block, 995);
+        assert_eq!(report.search.lookback_blocks, 5);
+        assert_eq!(report.chain_tip, 1_000);
+
+        assert_eq!(report.records[0].outcome, Outcome::Matched);
+        // Confirmations stop at the range's upper end, not at the live tip.
+        assert_eq!(report.records[0].confirmations, Some(6));
+        assert_eq!(report.records[1].outcome, Outcome::Unknown);
+        assert!(
+            report.records[1]
+                .reason
+                .contains("outside the audited range 990..=995"),
+            "{}",
+            report.records[1].reason
+        );
+        // A reverted receipt outside the range is not a failure *in* the audit
+        // either: it says nothing about blocks 990..=995.
+        assert_eq!(report.records[2].outcome, Outcome::Unknown);
+        assert!(
+            report.records[2]
+                .reason
+                .contains("outside the audited range 990..=995"),
+            "{}",
+            report.records[2].reason
+        );
+        // The 999 transfer is outside the range, so it is not an orphan of it.
+        assert_eq!(report.orphans.len(), 0);
+    }
+
+    /// A record without a hash is found by log search; the reason must say which
+    /// blocks were searched, because "the last N blocks" is a different claim.
+    #[test]
+    fn a_search_record_says_which_blocks_it_looked_in() {
+        let chain = in_memory(2368, 1_000, vec![], vec![]);
+        let ledger = MemoryLedger::new(vec![record("inv_1", "10000", None)]);
+        let report = block_on(
+            reconciler(chain, 1)
+                .with_block_range(900, 950)
+                .report(&ledger, now()),
+        );
+        let report = match report {
+            Ok(r) => r,
+            Err(e) => panic!("reconcile failed: {e}"),
+        };
+        assert_eq!(report.records[0].outcome, Outcome::Pending);
+        assert!(
+            report.records[0].reason.contains("in blocks 900..=950"),
+            "{}",
+            report.records[0].reason
+        );
+    }
+
+    /// The trailing time window and the explicit range are two different
+    /// questions. A record that is too old for the former is exactly what the
+    /// latter is for: an incident from last week, re-audited by block number.
+    #[test]
+    fn an_explicit_range_does_not_reject_a_record_for_being_old() {
+        let chain = in_memory(
+            2368,
+            1_000,
+            vec![(
+                HASH.to_string(),
+                Receipt {
+                    status: true,
+                    block_number: 990,
+                    logs: vec![transfer(HASH, 990, PAYER, RECEIVER, 10_000)],
+                },
+            )],
+            vec![transfer(HASH, 990, PAYER, RECEIVER, 10_000)],
+        );
+        let mut old = record("inv_old", "10000", Some(HASH));
+        old.observed_at = "2026-11-01T00:00:00Z".to_string();
+        let ledger = MemoryLedger::new(vec![old]);
+
+        let live = || {
+            Reconciler::new(
+                Arc::new(chain.clone()),
+                RECEIVER,
+                TOKEN,
+                60,
+                1,
+                2_000,
+                500,
+                "live",
+            )
+        };
+        let unwindowed = block_on(live().report(&ledger, now()));
+        let unwindowed = match unwindowed {
+            Ok(r) => r,
+            Err(e) => panic!("reconcile failed: {e}"),
+        };
+        assert_eq!(unwindowed.records[0].outcome, Outcome::Unknown);
+        assert!(
+            unwindowed.records[0]
+                .reason
+                .contains("older than the 60 minute window"),
+            "{}",
+            unwindowed.records[0].reason
+        );
+
+        let by_range = block_on(live().with_block_range(990, 995).report(&ledger, now()));
+        let by_range = match by_range {
+            Ok(r) => r,
+            Err(e) => panic!("reconcile failed: {e}"),
+        };
+        assert_eq!(by_range.records[0].outcome, Outcome::Matched);
     }
 }
