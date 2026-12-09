@@ -120,7 +120,7 @@ Evidence supplied for registration review:
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
 | Format | `cargo fmt --all --check` | clean |
 | Docs | `cargo doc --no-deps` | no warnings |
-| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `ff9e16d` (verify, its docs, the 193-test count and a doctor-test race fix): <https://github.com/wqbcs/kite-x402-recon/actions/runs/47982794594> |
+| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `c05205d` (explicit range, its docs and the live Base Sepolia evidence; 198-test count): <https://github.com/wqbcs/kite-x402-recon/actions/runs/48256558842> |
 
 ## 5. Runnable demonstration
 
