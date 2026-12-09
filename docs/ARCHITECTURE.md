@@ -93,22 +93,28 @@ docs/
 1. `Config::load` — TOML, env overrides, validation (receiver address, ranges, URL shapes).
 2. Build chain reader by mode. `live` → `RpcClient`; `mock` → `FixtureChain`.
 3. Build ledger source by kind; token resolved from the named env var, only then.
-4. `chain.tip()` once per run — every confirmation count is relative to this tip.
+4. `chain.tip()` once per run — every confirmation count is relative to this tip, except when an
+   explicit `--from-block/--to-block` range is given: the range's `to_block` is then the audit's
+   "now", so a historical range does not borrow burial it gained afterwards.
 5. For each record (capped by `max_records`):
    - parse amount → reject non-digits/overflow → `unknown`;
    - `pay_to` must equal `reconcile.receiver` (case-insensitive) → else `unknown`;
    - a record that names its chain/token in `network` must name the configured ones → else
      `unknown`, because judging it on another chain would report "no transfer" for a mismatch that
      is in the configuration, not in the money;
-   - `observed_at` must parse; in live mode it must be inside `window_minutes`;
-   - with `tx_hash`: validate shape → fetch receipt → `failed` if reverted, else inspect logs;
-   - without `tx_hash`: search `Transfer` logs in `search_lookback_blocks`.
+   - `observed_at` must parse; in live mode it must be inside `window_minutes`, unless an explicit
+     block range was named — then the range, not the clock, says which records are in scope;
+   - with `tx_hash`: validate shape → fetch receipt → a settlement outside the named range stays
+     `unknown` (reason names the block and the range); otherwise `failed` if reverted, else inspect
+     logs;
+   - without `tx_hash`: search `Transfer` logs in the named range, or in `search_lookback_blocks`
+     when no range was given.
 6. Logs are filtered by `to == receiver` and, when the record has a payer, `from == payer`.
    A transfer of `amount ≥ expected` marks the record; confirmations = `tip - block + 1`.
 7. Duplicate claims: a tx hash already claimed by an earlier record makes the later record
    `unknown` (one transfer cannot pay two invoices); `summary.duplicates` counts them.
-8. Orphans: transfers to the receiver in the same window not claimed by any record's tx hash,
-   capped at 50.
+8. Orphans: transfers to the receiver in the same window (or the named block range) not claimed by
+   any record's tx hash, capped at 50.
 9. Render, emit exit code, optionally write `--out`.
 
 ### `serve`

@@ -44,9 +44,25 @@ Reconciles one ledger batch.
 | `--fail-on <classes>` | `differences` | Which finding classes make the run exit non-zero: `differences` (`mismatched`/`failed`), `orphans`, `unknown`, `duplicates` (one transfer claimed by two records), `pending`, `any`, `none`. Comma-separate to gate on several (`--fail-on differences,orphans`); classes union, and `none` reports everything while staying green. A duplicate claim also surfaces as an `unknown` record whose reason names the earlier invoice, so `--fail-on duplicates` can fail on double claims while allowing unrelated unresolved records. |
 | `--strict` | off | Exit `2` when anything is `pending`. Equivalent to adding `pending` to `--fail-on`. |
 | `--out <path>` | – | Also write the rendered report to this file. |
-| `--at-block <n>` | current tip | Audit as of this block: the aligned range, orphan scan and confirmation counts all move with it, so a past window can be replayed later with the same verdicts. Refused (`78`) when ahead of the tip. |
+| `--at-block <n>` | current tip | Audit as of this block: the aligned range, orphan scan and confirmation counts all move with it, so a past window can be replayed later with the same verdicts. Refused (`78`) when ahead of the tip. Conflicts with `--from-block`/`--to-block`. |
+| `--from-block <n>` | – | First block of an explicit audit range, inclusive. Must be given together with `--to-block` and be `1..=--to-block`; otherwise `78`. Conflicts with `--align-window` and `--at-block`. |
+| `--to-block <n>` | – | Last block of an explicit audit range, inclusive. Refused (`78`) when ahead of the tip, because a range that does not exist yet cannot be audited. |
 | `--align-window` | on | Force alignment for this run: search a block range derived from `reconcile.window_minutes` and the chain's measured block time instead of `reconcile.search_lookback_blocks`. Only needed when config or `RECON_ALIGN_WINDOW` turned it off. |
 | `--config` | see above | Configuration. |
+
+An explicit `--from-block … --to-block …` passes judge exactly those blocks: the trailing
+`search_lookback_blocks` window is replaced by the named range, `reconcile.align_window` is skipped
+(measuring a trailing window would be a second, silent answer), the report's `search.from_block` /
+`search.to_block` / `lookback_blocks` state the range actually used, and confirmations stop at
+`to_block` — a historical block must not borrow the burial it has gained since that range closed. A
+receipt that settled outside the range stays `unknown` with a reason that names both the block and
+the range, instead of reading as a payment that never happened or as an orphan of a window nobody
+audited. This is the pair for `capture --from-block … --to-block …`: the ledger and the audit
+describe the same blocks, so `differences=0` is not a coincidence.
+
+The range is not paged: one `eth_getLogs` per record search, so a public endpoint's own block-range
+limit still applies. `capture` splits wide ranges and checkpoints between pieces; `scan` has no such
+cursor, and naming ranges wider than the endpoint allows is a `69`, not a silent partial answer.
 
 Alignment is on by default (`reconcile.align_window = true`, `RECON_ALIGN_WINDOW=true`) and the
 served HTTP report uses the same setting, so a CLI run and a `/api/v1/reconcile` call answer the
@@ -96,6 +112,10 @@ recon --config recon.toml scan --fail-on none --out nightly-report.csv --format 
 
 # Audit a one-day window: search exactly the blocks that one day covers
 recon --config recon.toml scan --align-window
+
+# Capture and audit the same blocks, so the ledger cannot disagree about scope
+recon --config recon.toml capture --from-block 69404124 --to-block 69404324 --out ledger.jsonl
+recon --config recon.toml scan --format json --from-block 69404124 --to-block 69404324 --out report.json
 ```
 
 The CSV columns are fixed:

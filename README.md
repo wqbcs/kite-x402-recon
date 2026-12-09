@@ -32,7 +32,7 @@ re-submitting settlements, no writing to a chain.
 | --- | --- |
 | `recon probe` | Verify RPC reachability, chain id, tip, measured block time and token metadata (symbol/decimals). |
 | `recon doctor` | Check that this install can audit at all — RPC chain id vs config, token decimals, ledger parses, bind, auth, alerts — and name the fix for each finding (`text`, `json`). |
-| `recon scan` | Reconcile one ledger batch against the chain window; render `text`, `json`, `markdown` or `csv`. |
+| `recon scan` | Reconcile one ledger batch against the chain window; render `text`, `json`, `markdown` or `csv`. `--from-block`/`--to-block` name the audited blocks explicitly, which is how a `capture` window is audited one-to-one. |
 | `recon inspect` | Judge one settlement — or a queue of them — by transaction hash, without a window pass (`text`, `json`, `markdown`). |
 | `recon capture` | Rebuild a ledger file from the token transfers a block range contains (recovery path). |
 | `recon verify` | Recompute a report's fingerprint from the file alone and compare it with the one it carries: `0` unchanged, `1` edited, `66` no usable digest. Reads no config and no chain. |
@@ -112,7 +112,12 @@ restores the fixed `search_lookback_blocks` when you deliberately want a wider s
 `--align-window` flag forces alignment back on for a single run. `scan --at-block N` pins the
 whole audit to a past block (range, orphans, confirmations), so a verdict you published can be
 replayed after the chain has moved on. A captured window replays exactly: use the `to_block`
-`capture` printed as the anchor with the same `--window-minutes`.
+`capture` printed as the anchor with the same `--window-minutes`, or name both ends with
+`scan --from-block … --to-block …`. A second live run on **Base Sepolia** (chain `84532`, USDC,
+blocks `69404124..69404324`, 25 faucet transfers) is recorded in
+[`docs/evidence/2026-12-09-base-sepolia/`](docs/evidence/2026-12-09-base-sepolia/): `capture`
+wrote 25 records in one query, `scan` over the same range reported `matched=21 pending=4
+orphans=0` and exited `0`, and `verify` recomputed the fingerprint of the saved report.
 - **Ecosystem fit**: reconciles the settlement records produced by the x402 gateway flow used by
   `kite-x402-axum` and the other reference projects. The report shape is designed to be consumed
   next to a gateway's own ledger export — see [`fixtures/ledger.jsonl`](fixtures/ledger.jsonl) for
@@ -197,8 +202,15 @@ recon --config recon.example.toml capture \
 # mode=live chain_id=2368 blocks=22045179..22045329 receiver=0x… records=2 out=captured.jsonl
 ```
 
-Then audit it exactly like a gateway ledger (`RECON_LEDGER_PATH=captured.jsonl recon scan`). Two
-things to know:
+Then audit it exactly like a gateway ledger (`RECON_LEDGER_PATH=captured.jsonl recon scan`), or
+audit exactly those blocks:
+
+```bash
+recon --config recon.example.toml scan --format json \
+  --from-block 22045179 --to-block 22045329 --out report.json
+```
+
+Two things to know:
 
 - **A window is read in pages and proven complete, not assumed to fit.** `eth_getLogs` has no
   cursor, so a page that comes back full may be hiding more. `capture` halves and re-reads any range
@@ -219,12 +231,15 @@ things to know:
   or token differs from the configured one — unknown, with a reason naming both sides — instead of
   reporting "no such transfer" against the wrong chain. Evidence read on one network therefore stays
   pinned to it, even when it is scanned months later with a different config.
-- Capture narrows the block range; `scan` searches the `window_minutes` window. A transfer that
+- Capture narrows the block range; `scan` searches its own window. Left alone, a transfer that
   settled inside the audit window but outside your capture range shows up as an `orphan` — that is
-  not a false positive, it is money your ledger never recorded. If the estimated range is smaller
-  than `search_lookback_blocks`, `capture` logs a warning telling you to run `scan --align-window`
-  (or set `RECON_LOOKBACK_BLOCKS`); `scan --align-window` derives the searched range from the same
-  measured block time, so the two ranges agree by construction.
+  not a false positive, it is money your ledger never recorded. The precise fix is to name the same
+  blocks on both sides: `scan --from-block … --to-block …` judges exactly the captured range and
+  replaces the trailing lookback, so `differences=0` states a fact about those blocks rather than
+  about a wider window that happened to contain them. When the estimated capture range is smaller
+  than `search_lookback_blocks`, `capture` logs a warning; the two ways to answer it are
+  `scan --align-window` (derive the window from the same measured block time) or the explicit range
+  (name the `from_block`/`to_block` that `capture` printed).
 
 ## Configuration
 

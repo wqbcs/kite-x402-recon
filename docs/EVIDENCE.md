@@ -1103,6 +1103,55 @@ written", not "this document was written by somebody you trust". It also does no
 `scan` for that, and expect a new digest, because the window, the tip and the run id are inside it.
 
 
+## Explicit block range, live on Base Sepolia (2026-12-09)
+
+The range is a parameter, not an inference: `capture` and `scan` can name the same blocks, so
+`differences=0` describes those blocks and nothing else. Run against a public endpoint with no key
+(config: `recon.base-sepolia.toml`, evidence: `docs/evidence/2026-12-09-base-sepolia/`).
+
+```
+recon --config recon.base-sepolia.toml probe
+mode=live chain_id=84532 tip=69404734 block_s=1 token=USDC decimals=6 receiver=0x1552c8467c5a1eab05effb973fe03c7346f45d67
+# exit 0
+
+recon --config recon.base-sepolia.toml capture --from-block 69404124 --to-block 69404324 --out ledger.jsonl
+INFO recon: ledger captured records=25 queries=1 splits=0 … from_block=69404124 to_block=69404324
+# exit 0
+
+recon --config recon.base-sepolia.toml scan --format json --from-block 69404124 --to-block 69404324 --out report.json
+INFO recon: scan finished total=25 matched=21 pending=4 mismatched=0 failed=0 orphans=0 exit_code=0
+# chain_tip 69404926, search 69404124..69404324, lookback_blocks 200 (config says 100), exit 0
+```
+
+The same 25-record ledger, audited over 100 blocks instead of 201 (`--to-block 69404224`):
+
+```
+INFO recon: scan finished total=25 matched=12 pending=0 mismatched=0 failed=0 orphans=0 exit_code=0
+transaction settled at block 69404283, outside the audited range 69404124..=69404224   (13 records)
+# report-narrowed.json, exit 0 — unknown is not in the default gate
+```
+
+The fingerprint of the first report, recomputed from the file:
+
+```
+recon verify --report report.json
+fingerprint ok  report.json  sha256:b75f6fb39796928d1e14b0b68147f80fcde9a85cbca69d878ac0da063527ea82
+# exit 0
+```
+
+What it proves: `capture`'s output and `scan`'s question can be the same blocks on a real chain; the
+report states the range it judged (`from_block`/`to_block`/`lookback_blocks`), not the configured
+depth, and confirmations stop at `to_block` (the 4 pending records are the newest blocks in the
+range, not the whole tip's burial); a receipt outside the range is `unknown` with a reason naming
+both the block and the range — neither a payment that went missing nor an orphan of a window nobody
+asked about; the fingerprint of a real-chain report verifies from the file alone.
+
+What it does **not** prove: that `scan` can page a range wider than the endpoint allows — it has no
+cursor, and a public node's own `eth_getLogs` cap applies (a refusal is `69`, never a silent partial
+audit); that testnet behaviour on Base Sepolia says anything about a production deployment; or that
+`observed_at` is settlement time — captured records carry capture time, with `tx_hash` as the link
+to the real moment.
+
 - No write path, no key handling, no UI, no settlement retry.
 - Mainnet presets exist but are not exercised by CI; verify the contract and decimals yourself.
 - Log search is bounded by `search_lookback_blocks`, not by timestamps.

@@ -7,6 +7,24 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- Explicit audit range: `scan --from-block <n> --to-block <n>` judges exactly those blocks instead of
+  the trailing window. This is the pair for `capture --from-block … --to-block …`: before it, a ledger
+  captured over a short window was audited over `search_lookback_blocks`, and the transfers outside
+  the captured range were reported as orphans — the old advice was to align the clock or hand-set the
+  lookback to the captured size. With a range, `reconcile.align_window` is skipped (an explicit range
+  is the window), the report's `search.from_block`/`to_block`/`lookback_blocks` state the range
+  actually judged, confirmations stop at `to_block` so a historical block cannot borrow burial it
+  gained after that range closed, and a receipt that settled outside the range stays `unknown` with a
+  reason naming both the block and the range — instead of reading as a payment that went missing or
+  as an orphan of a window nobody asked about. Validation is `78` before any RPC (a range is a pair,
+  `1..=--to-block`) and `78` when `--to-block` is ahead of the tip; `--at-block` and
+  `--align-window`/`--window-minutes` conflict with it. Range mode does not suppress the
+  `window_minutes` freshness check: a record whose transfer settled inside the range is matched
+  however old it is, which is what makes last week's incident re-auditable by block number. Live
+  evidence on Base Sepolia (`69404124..69404324`, 25 transfers) is in
+  `docs/evidence/2026-12-09-base-sepolia/`.
+- Live config example: `recon.base-sepolia.toml` exercises `mode = "live"` against a public endpoint
+  (Base Sepolia, USDC) with no key, so the live path is covered by something other than a fixture.
 - `recon verify --report <file>`: the check a third party runs on a report they received. It
   recomputes the digest from the file's own bytes (drop `fingerprint`, sorted compact JSON, SHA-256)
   and compares it with the member the document claims, in a directory with no `recon.toml` and

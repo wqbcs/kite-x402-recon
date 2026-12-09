@@ -1,0 +1,58 @@
+# A read-only `mode = "live"` config, kept alongside the mock example so the
+# live path is exercised by something other than a fixture.
+#
+# Base Sepolia (chain id 84532), USDC. The receiver is a faucet distribution
+# address that pays many small transfers, which makes a short block range a
+# useful audit: `capture` writes the ledger, `scan --from-block … --to-block …`
+# judges exactly those blocks. See docs/evidence/2026-12-09-base-sepolia/ for
+# the run this config produced.
+#
+#   recon --config recon.base-sepolia.toml capture \
+#         --from-block 69404124 --to-block 69404324 \
+#         --out docs/evidence/2026-12-09-base-sepolia/ledger.jsonl
+#   recon --config recon.base-sepolia.toml scan --format json \
+#         --from-block 69404124 --to-block 69404324 \
+#         --out docs/evidence/2026-12-09-base-sepolia/report.json
+#
+# Nothing here is secret: the endpoint is public and needs no key.
+
+[chain]
+mode = "live"
+rpc_url = "https://sepolia.base.org"
+chain_id = 84532
+# USDC on Base Sepolia; `probe` confirms decimals() and symbol() before a run.
+token_address = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+token_decimals = 6
+# A faucet transfer needs real burial before it counts as settled.
+min_confirmations = 12
+timeout_ms = 30000
+
+[ledger]
+kind = "file"
+path = "docs/evidence/2026-12-09-base-sepolia/ledger.jsonl"
+url = ""
+bearer_token_env = "RECON_LEDGER_TOKEN"
+
+[reconcile]
+receiver = "0x1552c8467c5a1eab05effb973fe03c7346f45d67"
+window_minutes = 60
+max_records = 500
+# Only used when a scan passes no explicit range.
+search_lookback_blocks = 100
+# The explicit range is the window; measuring a trailing one would be a
+# second, silent answer to a question nobody asked.
+align_window = false
+
+[server]
+bind = "127.0.0.1:8081"
+api_token_env = "RECON_API_TOKEN"
+refresh_seconds = 30
+request_timeout_seconds = 15
+change_history = 10
+webhook_url = ""
+webhook_max_attempts = 3
+webhook_timeout_seconds = 5
+watch = false
+
+[mock]
+fixture = "fixtures/chain_mock.json"
