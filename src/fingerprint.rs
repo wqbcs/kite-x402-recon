@@ -234,6 +234,7 @@ mod tests {
                 to: "0x2222222222222222222222222222222222222222".into(),
                 amount_atomic: "10000".into(),
             }],
+            coverage: None,
         }
     }
 

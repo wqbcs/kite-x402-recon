@@ -13,8 +13,8 @@
 //! identity is ever a label.
 
 use prometheus::{
-    Encoder, Histogram, HistogramOpts, IntCounter, IntCounterVec, IntGaugeVec, Opts, Registry,
-    TextEncoder,
+    Encoder, Histogram, HistogramOpts, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts,
+    Registry, TextEncoder,
 };
 
 use crate::model::Summary;
@@ -34,6 +34,9 @@ const ALERTS: &str = "recon_alerts_total";
 /// this split.
 const SCHEDULED_RUNS: &str = "recon_scheduled_runs_total";
 const SCHEDULED_FAILURES: &str = "recon_scheduled_failures_total";
+/// Blocks the last two passes did not cover between them. Zero means the
+/// windows touched; anything else is a real (measured, not predicted) gap.
+const UNCOVERED: &str = "recon_uncovered_blocks";
 
 /// Every result exists from the first scrape, so "no alerts fired" reads as
 /// four zeros instead of a missing sample.
@@ -61,6 +64,7 @@ pub struct Metrics {
     alerts: IntCounterVec,
     scheduled_runs: IntCounter,
     scheduled_failures: IntCounter,
+    uncovered: IntGauge,
 }
 
 impl Metrics {
@@ -122,6 +126,10 @@ impl Metrics {
             SCHEDULED_FAILURES,
             "Scheduled attempts that failed or timed out (they are also counted in recon_reconcile_failures_total).",
         )?;
+        let uncovered = IntGauge::new(
+            UNCOVERED,
+            "Blocks between the previous pass and the last one that no pass covered; 0 when they touched.",
+        )?;
 
         for collector in [
             Box::new(http_requests.clone()) as Box<dyn prometheus::core::Collector>,
@@ -134,6 +142,7 @@ impl Metrics {
             Box::new(alerts.clone()),
             Box::new(scheduled_runs.clone()),
             Box::new(scheduled_failures.clone()),
+            Box::new(uncovered.clone()),
         ] {
             registry.register(collector)?;
         }
@@ -146,6 +155,7 @@ impl Metrics {
         for result in ALERT_RESULTS {
             alerts.with_label_values(&[result]).inc_by(0);
         }
+        uncovered.set(0);
 
         Ok(Self {
             registry,
@@ -159,6 +169,7 @@ impl Metrics {
             alerts,
             scheduled_runs,
             scheduled_failures,
+            uncovered,
         })
     }
 
@@ -190,6 +201,15 @@ impl Metrics {
 
     pub fn observe_cache_hit(&self) {
         self.cache_hits.inc();
+    }
+
+    /// Blocks the previous pass left to this one, as the report measured them.
+    ///
+    /// A gauge rather than a counter: what an operator needs is the current
+    /// size of the hole, and a later pass that touches its predecessor has to
+    /// bring it back to zero.
+    pub fn observe_uncovered(&self, blocks: u64) {
+        self.uncovered.set(blocks as i64);
     }
 
     pub fn observe_cache_miss(&self) {
@@ -302,5 +322,29 @@ mod tests {
         let (body, _) = metrics.render().unwrap_or_else(|e| panic!("render: {e}"));
         assert!(body.contains("recon_reconcile_failures_total 1"));
         assert!(body.contains("recon_reconcile_runs_total 0"));
+    }
+
+    #[test]
+    fn uncovered_blocks_is_zero_before_the_first_pass() {
+        let metrics = metrics();
+        let (body, _) = metrics.render().unwrap_or_else(|e| panic!("render: {e}"));
+        assert!(
+            body.contains("recon_uncovered_blocks 0"),
+            "a missing sample would read as \"no gap measured\": {body}"
+        );
+    }
+
+    #[test]
+    fn uncovered_blocks_tracks_the_last_measured_gap_and_can_return_to_zero() {
+        let metrics = metrics();
+        metrics.observe_uncovered(999);
+        let (body, _) = metrics.render().unwrap_or_else(|e| panic!("render: {e}"));
+        assert!(body.contains("recon_uncovered_blocks 999"));
+
+        // A later pass that touches its predecessor has to close the hole, or a
+        // dashboard would alarm forever after one transient gap.
+        metrics.observe_uncovered(0);
+        let (body, _) = metrics.render().unwrap_or_else(|e| panic!("render: {e}"));
+        assert!(body.contains("recon_uncovered_blocks 0"));
     }
 }

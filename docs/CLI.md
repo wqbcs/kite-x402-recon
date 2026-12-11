@@ -217,6 +217,24 @@ RECON_WEBHOOK_URL=https://hooks.example.com/services/T000 RECON_REFRESH_SECONDS=
 Stops on Ctrl-C / SIGTERM with a graceful shutdown. With `--watch` the scheduler is cancelled first
 and a run already in flight is allowed to finish, so the exit never truncates a report.
 
+With `--watch`, each scheduled pass is compared with the one before it. When the new
+`search.from_block` starts past `previous_to_block + 1`, the blocks in between were audited by
+neither; the report then carries `coverage`:
+
+```json
+"coverage": {
+  "previous_from_block": 1290, "previous_to_block": 1300,
+  "uncovered_from": 1301, "uncovered_to": 1349, "uncovered_blocks": 49
+}
+```
+
+the log warns `two passes did not touch; these blocks were never audited`, and `/metrics`
+sets `recon_uncovered_blocks` to `uncovered_blocks` (back to `0` once a pass touches its
+predecessor). Close the hole with
+`recon audit --from <uncovered_from> --to <uncovered_to> --ledger <file>`. A report without a gap
+omits `coverage` entirely, and an anchored replay (`?at_block=`) or an explicit
+`--from-block/--to-block` audit never reports one: named ranges do not promise to touch.
+
 `RECON_RATE_LIMIT_PER_MINUTE=<n>` (or `server.rate_limit_per_minute`) budgets `/api/v1/*` per client
 address: `429` with `Retry-After` once spent, `RateLimit-Limit/-Remaining/-Reset` on every metered
 response. `/metrics`, `/healthz` and `/readyz` are never metered. Off by default; see

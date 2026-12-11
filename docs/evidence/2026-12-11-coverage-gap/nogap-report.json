@@ -1,0 +1,29 @@
+{
+  "anchored": false,
+  "chain_id": 2368,
+  "chain_tip": 1300,
+  "fingerprint": "sha256:116d975fe1554c1fc9b29fddb7c1f1fc5022e00133c3ba8626ef1b0d10be1af6",
+  "generated_at": "2026-12-11T12:05:21Z",
+  "mode": "live",
+  "orphans": [],
+  "receiver": "0x2222222222222222222222222222222222222222",
+  "records": [],
+  "run_id": "r5",
+  "search": {
+    "block_seconds": null,
+    "from_block": 1239,
+    "lookback_blocks": 61,
+    "to_block": 1300
+  },
+  "summary": {
+    "duplicates": 0,
+    "failed": 0,
+    "matched": 0,
+    "mismatched": 0,
+    "orphans": 0,
+    "pending": 0,
+    "total": 0,
+    "unknown": 0
+  },
+  "window_minutes": 1
+}

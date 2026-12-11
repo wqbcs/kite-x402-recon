@@ -1,0 +1,10 @@
+2026-12-11T12:04:35.255454Z  INFO recon: configuration loaded mode="live" chain_id=2368 ledger=file
+2026-12-11T12:04:35.312171Z  WARN recon: api token is not set; mount this only on loopback or behind your own auth
+2026-12-11T12:04:35.312984Z  INFO recon: scheduled reconciliation enabled period_seconds=2
+2026-12-11T12:04:35.318670Z  INFO recon: serving read-only API addr=127.0.0.1:18081 mode="live"
+2026-12-11T12:04:37.373101Z  WARN kite_x402_recon::server: two passes did not touch; these blocks were never audited uncovered_from=1061 uncovered_to=1109 uncovered_blocks=49
+2026-12-11T12:04:39.415254Z  WARN kite_x402_recon::server: two passes did not touch; these blocks were never audited uncovered_from=1121 uncovered_to=1169 uncovered_blocks=49
+2026-12-11T12:04:41.444948Z  WARN kite_x402_recon::server: two passes did not touch; these blocks were never audited uncovered_from=1181 uncovered_to=1229 uncovered_blocks=49
+2026-12-11T12:04:43.474802Z  WARN kite_x402_recon::server: two passes did not touch; these blocks were never audited uncovered_from=1241 uncovered_to=1289 uncovered_blocks=49
+2026-12-11T12:04:45.482201Z  WARN kite_x402_recon::server: two passes did not touch; these blocks were never audited uncovered_from=1301 uncovered_to=1349 uncovered_blocks=49
+2026-12-11T12:04:45.500725Z  WARN kite_x402_recon::server: two passes did not touch; these blocks were never audited uncovered_from=1361 uncovered_to=1409 uncovered_blocks=49

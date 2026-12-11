@@ -171,6 +171,24 @@ pub struct SearchWindow {
     pub block_seconds: Option<u64>,
 }
 
+/// Blocks that fell between two runs of the same watch loop.
+///
+/// `window.coverage` (doctor) predicts a gap from configuration; this is the
+/// gap a running loop actually left behind. A deployment can pass every static
+/// check and still skip blocks — a restart, a slow pass, a tip that jumped — so
+/// the report names the blocks instead of trusting the settings.
+#[derive(Debug, Clone, Serialize)]
+pub struct Coverage {
+    /// Blocks the previous pass covered, as it reported them.
+    pub previous_from_block: u64,
+    pub previous_to_block: u64,
+    /// The first block no pass covered. Feed it to
+    /// `recon audit --from <uncovered_from> --to <uncovered_to>`.
+    pub uncovered_from: u64,
+    pub uncovered_to: u64,
+    pub uncovered_blocks: u64,
+}
+
 /// Full report returned by `scan` and `/api/v1/reconcile`.
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
@@ -207,6 +225,12 @@ pub struct Report {
     pub summary: Summary,
     pub records: Vec<ReconciledRecord>,
     pub orphans: Vec<OrphanTransfer>,
+    /// Set only when this pass followed another and the two did not touch.
+    ///
+    /// Absent (rather than zero) when there is no previous pass to compare, so
+    /// a one-shot `scan` and a healthy watch loop keep their existing bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<Coverage>,
 }
 
 /// Parse an atomic amount from a decimal string.

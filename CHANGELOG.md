@@ -7,6 +7,22 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `serve` reports the blocks a watch loop skipped between two passes (`coverage` in the report,
+  `recon_uncovered_blocks` in `/metrics`, one `warn` per gap). `doctor`'s `window.coverage` predicts
+  a hole from `window_minutes` and `refresh_seconds`; this is the measured one. Every scheduled pass
+  holds both its own `search` and the one before it, so when the new `from_block` starts past
+  `previous_to_block + 1` the blocks in between are named verbatim
+  (`previous_from_block`, `previous_to_block`, `uncovered_from`, `uncovered_to`, `uncovered_blocks`),
+  ready for `recon audit --from <uncovered_from> --to <uncovered_to>`. A trailing window compares;
+  an anchored replay (`?at_block=`) and an explicit `--from-block/--to-block` audit never promise to
+  touch, so they neither report nor invent a gap; a first pass has nothing to compare, and a report
+  without a gap keeps its previous bytes (`coverage` is omitted, not zero). The gauge returns to `0`
+  as soon as a later pass touches its predecessor, so one transient gap cannot keep a dashboard
+  alarming. Covered by four unit tests for the arithmetic (first pass, touching/overlapping and a
+  backwards tip, a skipped window, a single-block hole), two for the gauge (zero before the first
+  pass, set and cleared), and `tests/http_coverage.rs`, which runs a real mock RPC whose tip jumps
+  sixty blocks between two passes and asserts the report, the JSON and the gauge end to end. Raw
+  output and a no-gap control run: `docs/evidence/2026-12-11-coverage-gap/`.
 - `recon doctor` check `window.coverage`: reads `serve --watch`'s two settings together. A trailing
   window narrower than `refresh_seconds` leaves the blocks between two runs searched by neither,
   so a transfer that settled there is not `pending` and not an orphan — it is invisible, and the

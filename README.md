@@ -315,6 +315,15 @@ Behaviour worth knowing before you turn it on:
 - **Counted apart.** `recon_scheduled_runs_total` / `recon_scheduled_failures_total` say what the timer
   did. Scheduled runs also increment `recon_reconcile_runs_total`, so a dashboard that predates the
   split keeps working.
+- **Coverage is measured, not assumed.** Each scheduled pass compares its `search` with the one before
+  it. If the new `from_block` starts past `previous_to_block + 1`, the report carries
+  `coverage` — `previous_from_block`, `previous_to_block`, `uncovered_from`, `uncovered_to`,
+  `uncovered_blocks` — `/metrics` sets `recon_uncovered_blocks` to the hole's size, and the log says
+  `two passes did not touch; these blocks were never audited`. A restart, a pass slower than the tick
+  or a tip that jumped all leave the same trace; `recon audit --from <uncovered_from> --to <uncovered_to>`
+  closes it. A pass that touches its predecessor leaves `coverage` out entirely and the gauge at `0`.
+  `doctor`'s `window.coverage` predicts the same failure from configuration; this one reports what
+  happened. Raw output: [`docs/evidence/2026-12-11-coverage-gap/`](docs/evidence/2026-12-11-coverage-gap/).
 
 The end-to-end check is in [`docs/EVIDENCE.md`](docs/EVIDENCE.md) §4: a served instance with no polls
 detects a hand-edited ledger on the next tick and POSTs the flip.

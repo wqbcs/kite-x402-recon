@@ -1,0 +1,51 @@
+# HELP recon_alerts_total Webhook dispatches by result (sent, failed, already_sent, nothing).
+# TYPE recon_alerts_total counter
+recon_alerts_total{result="already_sent"} 0
+recon_alerts_total{result="failed"} 0
+recon_alerts_total{result="nothing"} 0
+recon_alerts_total{result="sent"} 0
+# HELP recon_cache_hits_total Reconcile requests answered from the report retained for this window.
+# TYPE recon_cache_hits_total counter
+recon_cache_hits_total 0
+# HELP recon_cache_misses_total Reconcile requests that had to compute a report (the stored one had aged out).
+# TYPE recon_cache_misses_total counter
+recon_cache_misses_total 0
+# HELP recon_reconcile_duration_seconds Seconds spent computing one report.
+# TYPE recon_reconcile_duration_seconds histogram
+recon_reconcile_duration_seconds_bucket{le="0.01"} 0
+recon_reconcile_duration_seconds_bucket{le="0.05"} 5
+recon_reconcile_duration_seconds_bucket{le="0.1"} 5
+recon_reconcile_duration_seconds_bucket{le="0.25"} 5
+recon_reconcile_duration_seconds_bucket{le="0.5"} 5
+recon_reconcile_duration_seconds_bucket{le="1"} 5
+recon_reconcile_duration_seconds_bucket{le="2.5"} 5
+recon_reconcile_duration_seconds_bucket{le="5"} 5
+recon_reconcile_duration_seconds_bucket{le="10"} 5
+recon_reconcile_duration_seconds_bucket{le="30"} 5
+recon_reconcile_duration_seconds_bucket{le="+Inf"} 5
+recon_reconcile_duration_seconds_sum 0.082561
+recon_reconcile_duration_seconds_count 5
+# HELP recon_reconcile_failures_total Attempts to compute a report that failed or timed out.
+# TYPE recon_reconcile_failures_total counter
+recon_reconcile_failures_total 0
+# HELP recon_reconcile_runs_total Reports computed for the refresh window (cache hits are not runs).
+# TYPE recon_reconcile_runs_total counter
+recon_reconcile_runs_total 5
+# HELP recon_records Records in the most recent report, by outcome (orphans are counted here too).
+# TYPE recon_records gauge
+recon_records{outcome="failed"} 0
+recon_records{outcome="matched"} 0
+recon_records{outcome="mismatched"} 0
+recon_records{outcome="orphans"} 0
+recon_records{outcome="pending"} 0
+recon_records{outcome="unknown"} 0
+# HELP recon_scheduled_failures_total Scheduled attempts that failed or timed out (they are also counted in recon_reconcile_failures_total).
+# TYPE recon_scheduled_failures_total counter
+recon_scheduled_failures_total 0
+# HELP recon_scheduled_runs_total Reports the scheduler computed without waiting for a request.
+# TYPE recon_scheduled_runs_total counter
+recon_scheduled_runs_total 5
+# HELP recon_uncovered_blocks Blocks between the previous pass and the last one that no pass covered; 0 when they touched.
+# TYPE recon_uncovered_blocks gauge
+recon_uncovered_blocks 49
+

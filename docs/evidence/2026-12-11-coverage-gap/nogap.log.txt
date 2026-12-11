@@ -1,0 +1,4 @@
+2026-12-11T12:05:13.162668Z  INFO recon: configuration loaded mode="live" chain_id=2368 ledger=file
+2026-12-11T12:05:13.194351Z  WARN recon: api token is not set; mount this only on loopback or behind your own auth
+2026-12-11T12:05:13.198722Z  INFO recon: scheduled reconciliation enabled period_seconds=2
+2026-12-11T12:05:13.199668Z  INFO recon: serving read-only API addr=127.0.0.1:18082 mode="live"

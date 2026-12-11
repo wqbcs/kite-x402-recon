@@ -163,6 +163,16 @@ impl Reconciler {
         self
     }
 
+    /// True when each pass audits a range someone named, not the trailing window.
+    ///
+    /// Two named ranges do not have to touch — `audit --from 100 --to 200` followed
+    /// by `--from 900 --to 1000` skips seven hundred blocks on purpose — so a
+    /// caller comparing consecutive passes must not read that as an accidental gap.
+    #[must_use]
+    pub fn has_explicit_range(&self) -> bool {
+        self.block_range.is_some()
+    }
+
     /// The block range this pass judges against, with `to` clamped to the tip.
     fn search_range(&self, tip: u64) -> (u64, u64) {
         match self.block_range {
@@ -329,6 +339,9 @@ impl Reconciler {
             summary,
             records: findings,
             orphans,
+            // A single pass cannot know what the pass before it covered; only
+            // the watch loop, which holds both, fills this in.
+            coverage: None,
         })
     }
 

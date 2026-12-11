@@ -1208,4 +1208,56 @@ time, not the wall clock of the previous tick, and a run slower than its tick (a
 ledger read) can still open a hole the configuration cannot. It also says nothing about a
 non-monotonic window from `--at-block` replays, which are not part of the watch loop.
 
+## The gap a running loop actually left (2026-12-11)
+
+The check above predicts; a running `--watch` loop now measures. Each scheduled pass compares its
+`search` with the one before it, and a non-touching pair names the blocks in between — in the report,
+in `/metrics` and in the log. The node is a local mock (`docs/evidence/2026-12-11-coverage-gap/mock_rpc.py`)
+whose tip jumps sixty blocks on every read, so a ten-block window can never tile:
+
+```text
+$ recon serve --watch --config recon.coverage.toml     # lookback 10, refresh 2s
+2026-12-11T12:04:35.312984Z  INFO recon: scheduled reconciliation enabled period_seconds=2
+2026-12-11T12:04:35.318670Z  INFO recon: serving read-only API addr=127.0.0.1:18081 mode="live"
+2026-12-11T12:04:37.373101Z  WARN kite_x402_recon::server: two passes did not touch; these blocks were never audited uncovered_from=1061 uncovered_to=1109 uncovered_blocks=49
+2026-12-11T12:04:39.415254Z  WARN kite_x402_recon::server: two passes did not touch; these blocks were never audited uncovered_from=1121 uncovered_to=1169 uncovered_blocks=49
+2026-12-11T12:04:41.444948Z  WARN kite_x402_recon::server: two passes did not touch; these blocks were never audited uncovered_from=1181 uncovered_to=1229 uncovered_blocks=49
+```
+
+`GET /api/v1/reconcile` carries the same arithmetic (`chain_tip 1360`, window `1350..1360`,
+previous window `1290..1300`):
+
+```json
+"coverage": {
+  "previous_from_block": 1290, "previous_to_block": 1300,
+  "uncovered_from": 1301, "uncovered_to": 1349, "uncovered_blocks": 49
+}
+```
+
+```prometheus
+# HELP recon_uncovered_blocks Blocks between the previous pass and the last one that no pass covered; 0 when they touched.
+# TYPE recon_uncovered_blocks gauge
+recon_uncovered_blocks 49
+```
+
+The control run raises the lookback to 61 blocks; the same mock, the same two-second tick, no
+`two passes did not touch` line, `recon_uncovered_blocks 0`, and no `coverage` key in the report:
+
+```text
+$ recon serve --watch --config recon.coverage-nogap.toml
+2026-12-11T12:05:13.198722Z  INFO recon: scheduled reconciliation enabled period_seconds=2
+2026-12-11T12:05:13.199668Z  INFO recon: serving read-only API addr=127.0.0.1:18082 mode="live"
+... (no gap warnings)
+```
+
+What it proves: two consecutive trailing windows are compared, the hole is reported as block heights
+that `recon audit --from … --to …` can take verbatim, the gauge returns to `0` as soon as a pass
+touches its predecessor, and a configuration that tiles stays silent.
+
+What it does **not** prove: that a real chain moves like this mock. The jump is synthetic; a real gap
+needs a slow pass, a restart or a tip that jumped, and `doctor` already refuses the configuration
+pairs that guarantee one. Nothing here backfills — the gap is named, and closing it is a separate
+`recon audit` (or `capture` + `scan`) run. Anchored replays and explicit `--from-block/--to-block`
+audits are never compared, because named ranges do not promise to touch.
+
 

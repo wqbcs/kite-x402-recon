@@ -399,6 +399,7 @@ mod tests {
             summary,
             records,
             orphans: Vec::new(),
+            coverage: None,
         }
     }
 

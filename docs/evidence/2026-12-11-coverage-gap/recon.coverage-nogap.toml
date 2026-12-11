@@ -1,0 +1,26 @@
+[chain]
+mode = "live"
+rpc_url = "http://127.0.0.1:18999"
+chain_id = 2368
+token_address = "0x3333333333333333333333333333333333333333"
+token_decimals = 18
+min_confirmations = 1
+timeout_ms = 5000
+
+[ledger]
+kind = "file"
+path = "docs/evidence/2026-12-11-coverage-gap/empty-ledger.jsonl"
+
+[reconcile]
+receiver = "0x2222222222222222222222222222222222222222"
+window_minutes = 1
+max_records = 50
+search_lookback_blocks = 61
+align_window = false
+
+[server]
+bind = "127.0.0.1:18082"
+refresh_seconds = 2
+request_timeout_seconds = 10
+change_history = 32
+watch = true

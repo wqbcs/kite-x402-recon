@@ -18,7 +18,7 @@ use crate::changes::{ChangeSet, RunHistory, SinceOutcome};
 use crate::ledger::LedgerSource;
 use crate::lookup::{find_record, normalize_transaction};
 use crate::metrics::Metrics;
-use crate::model::{format_unix, now_unix, RecordAnswer, Report};
+use crate::model::{format_unix, now_unix, Coverage, RecordAnswer, Report};
 use crate::reconcile::Reconciler;
 
 #[derive(Clone)]
@@ -145,6 +145,14 @@ impl AppState {
         // answer in time says so and leaves the window unpopulated for the next
         // attempt.
         let started = std::time::Instant::now();
+        // The pass before this one, if any, decides whether a window was skipped.
+        // Anchored replays are kept out of the cache, so whatever is cached here
+        // came from the same loop; named ranges never promise to touch, so only a
+        // trailing window is compared.
+        let previous_window = cached.as_ref().and_then(|hit| {
+            (!hit.report.anchored && !self.reconciler.has_explicit_range())
+                .then_some((hit.report.search.from_block, hit.report.search.to_block))
+        });
         let report = match tokio::time::timeout(
             self.request_timeout,
             self.reconciler.report(&*self.ledger, now),
@@ -180,6 +188,25 @@ impl AppState {
             .observe_run(started.elapsed().as_secs_f64(), &report.summary);
         if trigger.is_schedule() {
             self.metrics.observe_scheduled_run();
+        }
+        // Measured, not predicted: `window.coverage` checks the configuration,
+        // this checks what the loop actually covered. A restart, a pass slower
+        // than the tick or a tip that jumped leaves a hole either way.
+        let mut report = report;
+        if !report.anchored && !self.reconciler.has_explicit_range() {
+            report.coverage = uncovered_window(previous_window, &report);
+        }
+        match &report.coverage {
+            Some(gap) => {
+                self.metrics.observe_uncovered(gap.uncovered_blocks);
+                tracing::warn!(
+                    uncovered_from = gap.uncovered_from,
+                    uncovered_to = gap.uncovered_to,
+                    uncovered_blocks = gap.uncovered_blocks,
+                    "two passes did not touch; these blocks were never audited"
+                );
+            }
+            None => self.metrics.observe_uncovered(0),
         }
         // An anchored replay answers a different question about a past window, so
         // it is kept out of the run history: mixing it in would let `?since=`
@@ -272,6 +299,29 @@ pub async fn watch_loop(
             }
         }
     }
+}
+
+/// Blocks no pass covered between two consecutive trailing windows.
+///
+/// `None` when the windows touch or overlap, when the chain went backwards, or
+/// when there is no previous pass to compare against. Heights are reported
+/// verbatim so an operator can hand them to `recon audit --from … --to …`:
+/// the hole stays visible in every report until it is audited, instead of
+/// disappearing behind a green check.
+fn uncovered_window(previous: Option<(u64, u64)>, report: &Report) -> Option<Coverage> {
+    let (previous_from_block, previous_to_block) = previous?;
+    let uncovered_from = previous_to_block.saturating_add(1);
+    let from_block = report.search.from_block;
+    if from_block <= uncovered_from {
+        return None;
+    }
+    Some(Coverage {
+        previous_from_block,
+        previous_to_block,
+        uncovered_from,
+        uncovered_to: from_block - 1,
+        uncovered_blocks: from_block - uncovered_from,
+    })
 }
 
 /// Backoff for a failing scheduler: `period * 2^n`, capped at eight windows and
@@ -918,5 +968,75 @@ mod tests {
         // this function stays a pure multiply with no hidden timers.
         assert_eq!(backoff(0, 3), 0);
         assert!(backoff_after(std::time::Duration::from_millis(1), 3) > std::time::Duration::ZERO);
+    }
+
+    fn pass(from_block: u64, to_block: u64) -> Report {
+        Report {
+            mode: "mock".into(),
+            chain_id: 2368,
+            receiver: "0x2222222222222222222222222222222222222222".into(),
+            generated_at: "2026-12-11T00:00:00Z".into(),
+            run_id: None,
+            window_minutes: 60,
+            chain_tip: to_block,
+            anchored: false,
+            search: crate::model::SearchWindow {
+                from_block,
+                to_block,
+                lookback_blocks: to_block.saturating_sub(from_block),
+                block_seconds: Some(12),
+            },
+            summary: crate::model::Summary::default(),
+            records: Vec::new(),
+            orphans: Vec::new(),
+            coverage: None,
+        }
+    }
+
+    #[test]
+    fn a_first_pass_has_nothing_to_compare_against() {
+        assert!(uncovered_window(None, &pass(900, 1000)).is_none());
+    }
+
+    #[test]
+    fn touching_or_overlapping_windows_leave_no_gap() {
+        // The next pass starts exactly where the last one stopped, or before it.
+        for from in [600, 700, 701] {
+            assert!(
+                uncovered_window(Some((600, 700)), &pass(from, 1000)).is_none(),
+                "from {from} should touch the previous window"
+            );
+        }
+        // A chain that reports a lower tip must not look like a skipped window.
+        assert!(uncovered_window(Some((900, 1000)), &pass(800, 900)).is_none());
+    }
+
+    #[test]
+    fn a_skipped_window_names_exactly_the_blocks_no_pass_covered() {
+        let gap = match uncovered_window(Some((500, 600)), &pass(900, 1000)) {
+            Some(gap) => gap,
+            None => panic!("900..1000 after 500..600 must leave a gap"),
+        };
+        assert_eq!(gap.previous_from_block, 500);
+        assert_eq!(gap.previous_to_block, 600);
+        assert_eq!(gap.uncovered_from, 601);
+        assert_eq!(gap.uncovered_to, 899);
+        assert_eq!(gap.uncovered_blocks, 299);
+        // The numbers have to line up with what `recon audit` takes.
+        assert_eq!(
+            gap.uncovered_to - gap.uncovered_from + 1,
+            gap.uncovered_blocks
+        );
+    }
+
+    #[test]
+    fn a_gap_of_one_block_is_still_reported() {
+        let gap = match uncovered_window(Some((500, 600)), &pass(602, 1000)) {
+            Some(gap) => gap,
+            None => panic!("602..1000 after 500..600 must leave block 601"),
+        };
+        assert_eq!(gap.uncovered_from, 601);
+        assert_eq!(gap.uncovered_to, 601);
+        assert_eq!(gap.uncovered_blocks, 1);
     }
 }

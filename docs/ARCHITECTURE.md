@@ -60,7 +60,8 @@ src/
                  member, `of_document`/`verify_document` recompute it from a received
                  `serde_json::Value`, so the producer and the verifier cannot drift
   server.rs      axum router, bearer auth, AppState; `AppState::refresh` (request or schedule
-                 trigger, one window, one run), `watch_loop` for `serve --watch`,
+                 trigger, one window, one run), `uncovered_window` (the blocks the previous pass
+                 left to this one, measured not predicted), `watch_loop` for `serve --watch`,
                  `enforce_rate_limit` (per-peer budget on `/api/v1/*`, exempting probes)
   rate_limit.rs  token bucket per client, injected clock for sleep-free tests, bounded client table
 fixtures/
@@ -76,6 +77,7 @@ tests/
   cli_doctor.rs     black-box doctor: healthy = 0, warning = 1, broken ledger = 2
   cli_verify.rs     black-box verify: unchanged = 0, edited = 1, no digest = 66, absent = 74
   http_api.rs       router tests: health, auth, report shape
+  http_coverage.rs  `serve --watch` coverage: a tip that jumps leaves a named, measurable gap
 docs/
 ```
 
