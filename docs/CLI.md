@@ -113,9 +113,8 @@ recon --config recon.toml scan --fail-on none --out nightly-report.csv --format 
 # Audit a one-day window: search exactly the blocks that one day covers
 recon --config recon.toml scan --align-window
 
-# Capture and audit the same blocks, so the ledger cannot disagree about scope
-recon --config recon.toml capture --from-block 69404124 --to-block 69404324 --out ledger.jsonl
-recon --config recon.toml scan --format json --from-block 69404124 --to-block 69404324 --out report.json
+# Capture and audit the same blocks in one command, so the ledger cannot disagree about scope
+recon --config recon.toml audit --from-block 69404124 --to-block 69404324 --ledger ledger.jsonl --format json --out report.json
 ```
 
 The CSV columns are fixed:
@@ -303,6 +302,49 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
 - Exit codes: `78` bad block range / receiver / missing token address / `--chunk-limit 1` / a
   refused resume, `69` RPC failure, `70` a captured record that will not serialise, `73` cannot
   write the ledger or its checkpoint, `66` one block alone filled the page (see above).
+
+## `recon audit`
+
+Captures a block range and judges the ledger it wrote against exactly those blocks, in one
+command. `capture` followed by `scan --from-block … --to-block …` covers the same ground, but
+only while the operator retypes both numbers and remembers to point `scan` at the file. Here the
+range is resolved once, and the ledger written from it is the ledger judged.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--from-block <n>` | `to_block - search_lookback_blocks` | First block, inclusive. |
+| `--to-block <n>` | current tip | Last block, inclusive. |
+| `--window-minutes <n>` | off | Derive `from_block` from the chain's measured block time. Conflicts with `--from-block`. |
+| `--receiver <addr>` | `reconcile.receiver` | Capture, and audit, only transfers paid to this address. |
+| `--chunk-limit <n>` | `reconcile.max_records` | Transfers per `eth_getLogs` page; must be `>= 2`. |
+| `--resume` | off | Continue the capture described by `<ledger>.checkpoint.json`. |
+| `--ledger <path>` | required | JSONL the capture writes and the audit reads. |
+| `--format text\|json\|markdown\|csv` | `text` | Report rendering, exactly as `scan`. |
+| `--fail-on <classes>` | `differences` | Exactly as `scan`: which finding classes fail the run. |
+| `--strict` | off | Exit `2` when anything is pending, exactly as `scan`. |
+| `--out <path>` | – | Also write the rendered report to this file. |
+
+```bash
+recon --config recon.example.toml audit --ledger ledger.jsonl --format json
+# mode=mock chain_id=2368 blocks=0..1000 receiver=0x2222…2222 records=4 out=ledger.jsonl
+# {"search":{"from_block":1,"to_block":1000,"lookback_blocks":999,"block_seconds":null}, …}
+recon --config recon.toml audit --window-minutes 1440 --ledger ledger-24h.jsonl --out report.json
+```
+
+- Two lines are printed: the capture summary (`blocks=A..B … records=N`), then the report.
+  `--out` writes only the report, so a CI job can keep the evidence separate from the log.
+- The judged range is the captured range. The lower end is clamped to block 1 (the rule
+  `scan --from-block` enforces) when the configured lookback is wider than the tip, so the
+  example above captures `0..1000` and reports `1..1000`; block 0 holds no transfers, so no
+  record can fall outside the report.
+- An explicit range is not a wall-clock window: `block_seconds` stays null even when
+  `reconcile.align_window` is on, because there is no measurement to align to.
+- A capture that cannot be proven complete stops the run before any report exists: `78` (bad
+  range, receiver, or page size) and `66` (one block alone filled its page) come back with an
+  empty stdout, because judging a short read would turn an incomplete window into a report that
+  looks whole.
+- Exit codes are the union of `capture`'s (`78`/`69`/`70`/`73`/`66`) and the report gate's
+  (`0`/`1`/`2`). A capture failure wins; `--fail-on` and `--strict` decide the rest.
 
 ## `recon doctor`
 

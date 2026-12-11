@@ -100,6 +100,47 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Capture the transfers a block range holds, then audit exactly those blocks.
+    ///
+    /// One command for the shape recovery actually has: read the chain window,
+    /// write the ledger that proves it, and judge that same window against that
+    /// ledger. The two halves cannot drift apart, because the audited range is
+    /// the captured range — not a lookback somebody retyped afterwards.
+    Audit {
+        /// First block, inclusive. Defaults to `to_block - search_lookback_blocks`.
+        #[arg(long)]
+        from_block: Option<u64>,
+        /// Last block, inclusive. Defaults to the current tip.
+        #[arg(long)]
+        to_block: Option<u64>,
+        /// Derive `from_block` from an audit window, using the chain's own block
+        /// time instead of a fixed lookback. Conflicts with `--from-block`.
+        #[arg(long, conflicts_with = "from_block")]
+        window_minutes: Option<u64>,
+        /// Only keep transfers paid to this address. Defaults to the configured receiver.
+        #[arg(long)]
+        receiver: Option<String>,
+        /// Most transfers to ask for in one query. Defaults to `reconcile.max_records`.
+        #[arg(long)]
+        chunk_limit: Option<usize>,
+        /// Continue an interrupted capture from the checkpoint beside `--ledger`.
+        #[arg(long)]
+        resume: bool,
+        /// Where the captured ledger is written (required).
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Which finding classes make the run exit non-zero.
+        #[arg(long, value_enum, value_delimiter = ',', default_value = "differences")]
+        fail_on: Vec<FailOn>,
+        /// Exit 2 when anything is still pending, not only on differences.
+        #[arg(long)]
+        strict: bool,
+        /// Also write the rendered report to this path.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Judge one or more settlements by transaction hash, without a window pass.
     ///
     /// Several hashes share one ledger read, one tip resolution and one
@@ -280,17 +321,50 @@ async fn run(cli: Cli) -> ExitCode {
             chunk_limit,
             resume,
             out,
+        } => match capture_ledger(
+            &config,
+            chain.as_ref(),
+            from_block,
+            to_block,
+            window_minutes,
+            receiver,
+            chunk_limit,
+            resume,
+            &out,
+        )
+        .await
+        {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(code) => code,
+        },
+        Command::Audit {
+            from_block,
+            to_block,
+            window_minutes,
+            receiver,
+            chunk_limit,
+            resume,
+            ledger,
+            format,
+            fail_on,
+            strict,
+            out,
         } => {
-            capture_ledger(
+            audit_settlements(
                 &config,
-                chain.as_ref(),
-                from_block,
-                to_block,
-                window_minutes,
-                receiver,
-                chunk_limit,
-                resume,
-                &out,
+                chain,
+                AuditArgs {
+                    from_block,
+                    to_block,
+                    window_minutes,
+                    receiver,
+                    chunk_limit,
+                    resume,
+                    ledger,
+                    format,
+                    gate: gate_from(&fail_on, strict),
+                    out,
+                },
             )
             .await
         }
@@ -476,6 +550,18 @@ async fn scan(
         }
         reconciler = reconciler.with_anchor_tip(block);
     }
+    judge(reconciler, ledger, format, gate, out).await
+}
+
+/// Render, write and gate one report — the part of a run that is the same
+/// whether the ledger came from a file `scan` read or one `audit` just captured.
+async fn judge(
+    reconciler: kite_x402_recon::reconcile::Reconciler,
+    ledger: std::sync::Arc<dyn kite_x402_recon::ledger::LedgerSource + Send + Sync>,
+    format: OutputFormat,
+    gate: report::Gate,
+    out: Option<&std::path::Path>,
+) -> ExitCode {
     let result = reconciler.report(&*ledger, now_unix()).await;
     let report = match result {
         Ok(report) => report,
@@ -521,6 +607,97 @@ async fn scan(
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
+/// `recon audit`: the flags mirror `capture` plus the report's own, so one
+/// command reads like the two it replaces.
+struct AuditArgs {
+    from_block: Option<u64>,
+    to_block: Option<u64>,
+    window_minutes: Option<u64>,
+    receiver: Option<String>,
+    chunk_limit: Option<usize>,
+    resume: bool,
+    ledger: PathBuf,
+    format: OutputFormat,
+    gate: report::Gate,
+    out: Option<PathBuf>,
+}
+
+/// Capture a block range and judge that ledger against the very blocks it was
+/// read from.
+///
+/// `capture` followed by `scan --from-block … --to-block …` already lines up,
+/// but only while the operator retypes the same two numbers and remembers to
+/// point the scan at the file. This is the one-command form of that pair: the
+/// range is resolved once, the ledger written from it is the ledger judged, and
+/// a capture that could not be proven complete stops the run before any report
+/// exists.
+async fn audit_settlements(
+    config: &Config,
+    chain: std::sync::Arc<dyn ChainClient + Send + Sync>,
+    args: AuditArgs,
+) -> ExitCode {
+    let window = match capture_window(
+        config,
+        chain.as_ref(),
+        args.from_block,
+        args.to_block,
+        args.window_minutes,
+    )
+    .await
+    {
+        Ok(window) => window,
+        Err(code) => return code,
+    };
+    let records = match capture_ledger_records(
+        config,
+        chain.as_ref(),
+        &window,
+        args.receiver,
+        args.chunk_limit,
+        args.resume,
+        &args.ledger,
+    )
+    .await
+    {
+        Ok(records) => records,
+        Err(code) => return code,
+    };
+    let path = args.ledger.to_string_lossy().to_string();
+    let ledger = match kite_x402_recon::ledger::build(
+        kite_x402_recon::config::LedgerKind::File,
+        &path,
+        "",
+        None,
+        config.reconcile.max_records,
+    ) {
+        Ok(ledger) => std::sync::Arc::from(ledger),
+        Err(e) => {
+            tracing::error!("cannot read the captured ledger: {e}");
+            return ExitCode::from(78);
+        }
+    };
+    // `with_block_range` clamps the lower end to block 1, the same rule `scan
+    // --from-block` enforces, while capture may legitimately start at block 0
+    // when the lookback is wider than the tip. Block 0 holds no transfers, so
+    // the judged range still covers every block the capture could have read.
+    let reconciler = reconciler_from_config(config, chain)
+        .with_block_range(window.from_block.max(1), window.to_block);
+    tracing::info!(
+        from_block = window.from_block,
+        to_block = window.to_block,
+        records,
+        "auditing the window just captured"
+    );
+    judge(
+        reconciler,
+        ledger,
+        args.format,
+        args.gate,
+        args.out.as_deref(),
+    )
+    .await
+}
+
 /// The exit gate a run asked for: `--fail-on` classes, plus `pending` when
 /// `--strict` is passed. Both accepting styles keeps old scripts working while
 /// the class list is the documented way.
@@ -545,32 +722,39 @@ fn gate_from(classes: &[FailOn], strict: bool) -> report::Gate {
 /// half way therefore leaves a ledger with a checkpoint beside it, and
 /// `--resume` continues from the first block not yet read instead of starting
 /// over — or worse, writing a file that looks complete and is not.
-#[allow(clippy::too_many_arguments)]
-async fn capture_ledger(
+/// The block range a capture reads, resolved once so `audit` can judge exactly
+/// the blocks `capture` wrote instead of re-deriving them on its own.
+struct CaptureWindow {
+    from_block: u64,
+    to_block: u64,
+    note: String,
+}
+
+/// Resolve which blocks a capture covers: an explicit range, a wall-clock
+/// window measured on this chain, or the configured trailing lookback. Every
+/// caller that needs the range and the run that reads it share this one answer,
+/// so the two cannot disagree about which blocks were audited.
+async fn capture_window(
     config: &Config,
     chain: &(dyn ChainClient + Send + Sync),
     from_block: Option<u64>,
     to_block: Option<u64>,
     window_minutes: Option<u64>,
-    receiver: Option<String>,
-    chunk_limit: Option<usize>,
-    resume: bool,
-    out: &std::path::Path,
-) -> ExitCode {
+) -> std::result::Result<CaptureWindow, ExitCode> {
     let tip = match chain.tip().await {
         Ok(tip) => tip,
         Err(e) => {
             tracing::error!("chain probe failed: {e}");
-            return ExitCode::from(69);
+            return Err(ExitCode::from(69));
         }
     };
     let to_block = to_block.unwrap_or(tip);
     let lookback = config.reconcile.search_lookback_blocks.max(1);
-    let mut window_note = String::new();
+    let mut note = String::new();
     let from_block = match (from_block, window_minutes) {
         (Some(_), Some(_)) => {
             tracing::error!("--from-block and --window-minutes are mutually exclusive");
-            return ExitCode::from(78);
+            return Err(ExitCode::from(78));
         }
         (Some(from), None) => from,
         (None, None) => to_block.saturating_sub(lookback),
@@ -584,11 +768,11 @@ async fn capture_ledger(
                 Ok(seconds) => seconds,
                 Err(e) => {
                     tracing::error!("cannot estimate block time: {e}");
-                    return ExitCode::from(69);
+                    return Err(ExitCode::from(69));
                 }
             };
             let blocks = capture::blocks_for_window(minutes, avg_seconds);
-            window_note = format!("window={minutes}m avg_block_s={avg_seconds} ");
+            note = format!("window={minutes}m avg_block_s={avg_seconds} ");
             if blocks < config.reconcile.search_lookback_blocks {
                 tracing::warn!(
                     captured_blocks = %blocks,
@@ -601,16 +785,58 @@ async fn capture_ledger(
     };
     if from_block > to_block {
         tracing::error!("from_block {from_block} is above to_block {to_block}");
-        return ExitCode::from(78);
+        return Err(ExitCode::from(78));
     }
+    Ok(CaptureWindow {
+        from_block,
+        to_block,
+        note,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn capture_ledger(
+    config: &Config,
+    chain: &(dyn ChainClient + Send + Sync),
+    from_block: Option<u64>,
+    to_block: Option<u64>,
+    window_minutes: Option<u64>,
+    receiver: Option<String>,
+    chunk_limit: Option<usize>,
+    resume: bool,
+    out: &std::path::Path,
+) -> std::result::Result<u64, ExitCode> {
+    let window = match capture_window(config, chain, from_block, to_block, window_minutes).await {
+        Ok(window) => window,
+        Err(code) => return Err(code),
+    };
+    capture_ledger_records(config, chain, &window, receiver, chunk_limit, resume, out).await
+}
+
+/// Read one already-resolved window into a ledger. Taking the window instead of
+/// three loose options is what lets `audit` capture and judge the same blocks
+/// without resolving them twice — and therefore without a second chance to
+/// disagree with itself.
+async fn capture_ledger_records(
+    config: &Config,
+    chain: &(dyn ChainClient + Send + Sync),
+    window: &CaptureWindow,
+    receiver: Option<String>,
+    chunk_limit: Option<usize>,
+    resume: bool,
+    out: &std::path::Path,
+) -> std::result::Result<u64, ExitCode> {
+    let from_block = window.from_block;
+    let to_block = window.to_block;
+    let window_note = window.note.clone();
     let receiver = receiver.unwrap_or_else(|| config.reconcile.receiver.clone());
     if let Err(e) = kite_x402_recon::config::validate_address("receiver", &receiver) {
         tracing::error!("{e}");
-        return ExitCode::from(78);
+        return Err(ExitCode::from(78));
     }
     if config.chain.token_address.trim().is_empty() {
         tracing::error!("chain.token_address is empty; capture only reads token transfers");
-        return ExitCode::from(78);
+        return Err(ExitCode::from(78));
     }
 
     let limit = chunk_limit.unwrap_or(config.reconcile.max_records).max(1);
@@ -619,7 +845,7 @@ async fn capture_ledger(
         // range can ever be proven complete. Refuse the configuration instead of
         // spending the run to reach the same conclusion on the chain.
         tracing::error!("--chunk-limit {limit} cannot judge completeness; use at least 2");
-        return ExitCode::from(78);
+        return Err(ExitCode::from(78));
     }
     let checkpoint_path = capture::checkpoint_path(out);
     let plan = capture::CapturePlan {
@@ -635,12 +861,12 @@ async fn capture_ledger(
             Ok(checkpoint) => checkpoint,
             Err(e) => {
                 tracing::error!("cannot resume: {e}");
-                return ExitCode::from(78);
+                return Err(ExitCode::from(78));
             }
         };
         if let Some(reason) = checkpoint.conflict_with(&plan, config.chain.chain_id) {
             tracing::error!("cannot resume: {reason}");
-            return ExitCode::from(78);
+            return Err(ExitCode::from(78));
         }
         checkpoint
     } else {
@@ -654,7 +880,7 @@ async fn capture_ledger(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
                 tracing::error!("cannot clear {}: {e}", checkpoint_path.display());
-                return ExitCode::from(73);
+                return Err(ExitCode::from(73));
             }
         }
         capture::CaptureCheckpoint::new(&plan, config.chain.chain_id)
@@ -664,7 +890,7 @@ async fn capture_ledger(
             Ok(ids) => ids,
             Err(e) => {
                 tracing::error!("cannot resume: {e}");
-                return ExitCode::from(78);
+                return Err(ExitCode::from(78));
             }
         };
         if ids.len() != checkpoint.records {
@@ -674,7 +900,7 @@ async fn capture_ledger(
                 ids.len(),
                 checkpoint.records
             );
-            return ExitCode::from(78);
+            return Err(ExitCode::from(78));
         }
         ids
     } else {
@@ -682,7 +908,7 @@ async fn capture_ledger(
             Ok(()) => Vec::new(),
             Err(e) => {
                 tracing::error!("cannot write {}: {e}", out.display());
-                return ExitCode::from(73);
+                return Err(ExitCode::from(73));
             }
         }
     };
@@ -706,7 +932,7 @@ async fn capture_ledger(
         Ok(file) => file,
         Err(e) => {
             tracing::error!("cannot write {}: {e}", out.display());
-            return ExitCode::from(73);
+            return Err(ExitCode::from(73));
         }
     };
     let observed_at = format_unix(now_unix());
@@ -740,7 +966,7 @@ async fn capture_ledger(
                 next_block = checkpoint.next_block,
                 "capture stopped early; its checkpoint is kept, so `--resume` continues from here"
             );
-            return ExitCode::from(69);
+            return Err(ExitCode::from(69));
         }
         Err(capture::CaptureError::Store(e)) => {
             tracing::error!("cannot store captured ledger: {e}");
@@ -748,17 +974,17 @@ async fn capture_ledger(
                 next_block = checkpoint.next_block,
                 "capture stopped early; its checkpoint is kept, so `--resume` continues from here"
             );
-            return ExitCode::from(
+            return Err(ExitCode::from(
                 if matches!(e, kite_x402_recon::error::ReconError::Json(_)) {
                     70
                 } else {
                     73
                 },
-            );
+            ));
         }
         Err(e @ capture::CaptureError::Saturated { .. }) => {
             tracing::error!("capture cannot be complete: {e}");
-            return ExitCode::from(66);
+            return Err(ExitCode::from(66));
         }
     };
 
@@ -777,7 +1003,7 @@ async fn capture_ledger(
     );
     if let Err(e) = write_stdout(&line) {
         tracing::error!("cannot write to stdout: {e}");
-        return ExitCode::from(74);
+        return Err(ExitCode::from(74));
     }
     tracing::info!(
         records = checkpoint.records,
@@ -792,7 +1018,7 @@ async fn capture_ledger(
         receiver = %receiver,
         "ledger captured"
     );
-    ExitCode::SUCCESS
+    Ok(checkpoint.records as u64)
 }
 
 /// Reads the checkpoint beside a capture's output file.

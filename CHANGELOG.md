@@ -7,6 +7,23 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `recon audit --ledger <file>`: capture a block range and judge that ledger against exactly the
+  blocks it was read from, in one command. The pair `capture --from-block … --to-block …` then
+  `scan --from-block … --to-block …` already lined up, but only while the operator retyped both
+  numbers and pointed the scan at the file; a mistyped end or a stale ledger path produced a report
+  whose `search` named blocks nobody captured. `audit` resolves the range once
+  (`capture_window`), reads it into a ledger (`capture_ledger_records`, which now takes the
+  resolved window instead of three loose options), and judges that same window with the same
+  renderer, gate and `--out` handling as `scan` (`judge`). A capture that cannot be proven
+  complete — a refused page size or range (`78`), an RPC failure (`69`), a store failure
+  (`70`/`73`), or one block alone filling its page (`66`) — stops the run before any report
+  exists, so a short read cannot be laundered into a whole-looking one. The judged range is the
+  captured range, with the lower end clamped to block 1 (the rule `scan --from-block` enforces)
+  when the configured lookback is wider than the tip; `--fail-on` and `--strict` decide the exit
+  code exactly as they do for `scan`, and `--out` writes the report only, keeping the capture
+  summary in the log. Covered by `tests/cli_audit.rs` (5 cases): default and explicit windows,
+  the two refusal codes with an empty stdout, the gate deciding `2` on pending records, and the
+  written report carrying the printed fingerprint.
 - Explicit audit range: `scan --from-block <n> --to-block <n>` judges exactly those blocks instead of
   the trailing window. This is the pair for `capture --from-block … --to-block …`: before it, a ledger
   captured over a short window was audited over `search_lookback_blocks`, and the transfers outside

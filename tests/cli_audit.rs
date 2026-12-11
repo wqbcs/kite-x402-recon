@@ -1,0 +1,201 @@
+//! Black-box checks for `recon audit`: one command that captures a block range
+//! and judges the ledger it wrote against exactly those blocks.
+
+use std::path::Path;
+use std::process::Command;
+
+fn run(args: &[&str]) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_recon"));
+    command.args(args).current_dir(env!("CARGO_MANIFEST_DIR"));
+    match command.output() {
+        Ok(output) => output,
+        Err(e) => panic!("cannot run recon: {e}"),
+    }
+}
+
+fn ledger_path(name: &str) -> String {
+    let path = std::env::temp_dir().join(format!("recon-cli-audit-{name}.jsonl"));
+    let _ = std::fs::remove_file(&path);
+    path.to_string_lossy().to_string()
+}
+
+fn report_from(stdout: &str) -> serde_json::Value {
+    let brace = match stdout.find('{') {
+        Some(index) => index,
+        None => panic!("audit printed no report; stdout was: {stdout}"),
+    };
+    match serde_json::from_str(&stdout[brace..]) {
+        Ok(report) => report,
+        Err(e) => panic!("audit report is not JSON ({e}); stdout was: {stdout}"),
+    }
+}
+
+#[test]
+fn audit_captures_the_window_it_judges() {
+    let ledger = ledger_path("default");
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "audit",
+        "--ledger",
+        &ledger,
+        "--format",
+        "json",
+    ]);
+    assert!(output.status.success(), "audit exited non-zero");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    // The capture half still reports what it read, on one line, before the report.
+    let first = stdout.lines().next().unwrap_or_default();
+    assert!(first.starts_with("mode=mock"), "capture line was: {first}");
+    assert!(
+        first.contains("blocks=0..1000"),
+        "capture line was: {first}"
+    );
+    assert!(first.contains("records=4"), "capture line was: {first}");
+
+    let report = report_from(&stdout);
+    // The judged range is the captured range: the fixture lookback (2000) is
+    // wider than the tip (1000), so capture starts at block 0 while the report
+    // starts at block 1 — the lowest block an audit may name.
+    assert_eq!(report["search"]["from_block"], 1);
+    assert_eq!(report["search"]["to_block"], 1000);
+    assert_eq!(report["search"]["lookback_blocks"], 999);
+    // `--align-window` is on in the example config, but an explicit range is by
+    // definition not aligned to wall clock, so no block time is derived.
+    assert!(report["search"]["block_seconds"].is_null());
+    assert_eq!(report["summary"]["total"], 4);
+    assert_eq!(report["summary"]["matched"], 2);
+    assert_eq!(report["summary"]["pending"], 2);
+    assert_eq!(report["summary"]["mismatched"], 0);
+
+    std::fs::remove_file(&ledger).ok();
+}
+
+#[test]
+fn an_explicit_range_is_both_captured_and_judged() {
+    let ledger = ledger_path("range");
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "audit",
+        "--ledger",
+        &ledger,
+        "--format",
+        "json",
+        "--from-block",
+        "500",
+        "--to-block",
+        "999",
+    ]);
+    assert!(output.status.success(), "audit exited non-zero");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first = stdout.lines().next().unwrap_or_default();
+    assert!(
+        first.contains("blocks=500..999"),
+        "the capture must read the range the caller named: {first}"
+    );
+
+    let report = report_from(&stdout);
+    // The report must name the same blocks the capture line just named. A scan
+    // against a lookback would have said 1..1000 here.
+    assert_eq!(report["search"]["from_block"], 500);
+    assert_eq!(report["search"]["to_block"], 999);
+    assert_eq!(report["search"]["lookback_blocks"], 499);
+    assert_eq!(report["summary"]["total"], 4);
+
+    std::fs::remove_file(&ledger).ok();
+}
+
+#[test]
+fn a_capture_that_cannot_be_complete_stops_before_any_report() {
+    for (limit, code) in [("1", 78), ("2", 66)] {
+        let ledger = ledger_path(&format!("incomplete-{limit}"));
+        let output = run(&[
+            "--config",
+            "recon.example.toml",
+            "audit",
+            "--ledger",
+            &ledger,
+            "--format",
+            "json",
+            "--chunk-limit",
+            limit,
+        ]);
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "--chunk-limit {limit} must exit {code}"
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // Judging a ledger the capture could not prove complete would launder
+        // an incomplete read into a report that looks whole.
+        assert!(
+            !stdout.contains('{'),
+            "--chunk-limit {limit} printed a report: {stdout}"
+        );
+        std::fs::remove_file(&ledger).ok();
+    }
+}
+
+#[test]
+fn the_gate_decides_the_exit_code_of_the_whole_command() {
+    let ledger = ledger_path("gate");
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "audit",
+        "--ledger",
+        &ledger,
+        "--format",
+        "json",
+        "--strict",
+    ]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let report = report_from(&stdout);
+    // The fixture has two pending records and no differences, so `--strict`
+    // alone must fail the run: the report's own gate, not the capture's, wins.
+    assert_eq!(report["summary"]["pending"], 2);
+    assert_eq!(report["summary"]["mismatched"], 0);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "strict audit must gate on pending"
+    );
+
+    std::fs::remove_file(&ledger).ok();
+}
+
+#[test]
+fn the_report_written_to_out_is_the_report_printed() {
+    let ledger = ledger_path("out");
+    let out = std::env::temp_dir().join("recon-cli-audit-report.json");
+    let _ = std::fs::remove_file(&out);
+    let out_arg = out.to_string_lossy().to_string();
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "audit",
+        "--ledger",
+        &ledger,
+        "--format",
+        "json",
+        "--out",
+        &out_arg,
+    ]);
+    assert!(output.status.success(), "audit exited non-zero");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let printed = report_from(&stdout);
+    let written = match std::fs::read_to_string(Path::new(&out)) {
+        Ok(text) => text,
+        Err(e) => panic!("audit did not write {out_arg}: {e}"),
+    };
+    let written: serde_json::Value = match serde_json::from_str(&written) {
+        Ok(value) => value,
+        Err(e) => panic!("{out_arg} is not JSON ({e})"),
+    };
+    assert_eq!(printed["fingerprint"], written["fingerprint"]);
+
+    std::fs::remove_file(&ledger).ok();
+    std::fs::remove_file(&out).ok();
+}

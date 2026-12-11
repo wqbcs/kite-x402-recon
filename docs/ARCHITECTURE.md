@@ -37,7 +37,7 @@
 
 ```
 src/
-  main.rs        CLI (clap): probe / doctor / verify / inspect / scan / capture / serve,
+  main.rs        CLI (clap): probe / doctor / verify / inspect / scan / capture / audit / serve,
                  logging to stderr
   lib.rs         module wiring + config → (chain, ledger, reconciler) builders
   model.rs       domain types + parsing helpers
@@ -71,6 +71,7 @@ fixtures/
 tests/
   cli_scan.rs       black-box CLI runs against fixtures (JSON, strict exit codes)
   cli_capture.rs    black-box capture → scan round trip
+  cli_audit.rs      black-box audit: capture and judge the same window, refusals before a report
   cli_doctor.rs     black-box doctor: healthy = 0, warning = 1, broken ledger = 2
   cli_verify.rs     black-box verify: unchanged = 0, edited = 1, no digest = 66, absent = 74
   http_api.rs       router tests: health, auth, report shape
@@ -87,6 +88,16 @@ docs/
 3. `capture::ledger_from_transfers` maps each transfer to a `LedgerRecord` with the lowercased
    tx hash as id (`#2`, `#3` suffixes when one transaction emits several transfers).
 4. Write JSONL; nothing is signed, nothing is retried.
+
+### `audit`
+
+1. `capture_window` resolves the range once — an explicit pair, `--window-minutes` measured on this
+   chain, or the configured lookback — and refuses a half or inverted range before any RPC.
+2. `capture_ledger_records` reads that window into `--ledger` (pages, checkpoints, `66` when one
+   block alone fills a page) and returns the record count; a failure returns before step 3.
+3. The same window reaches the reconciler (`with_block_range`), so the report's
+   `search.from_block`/`to_block` are the blocks that were just read, not a retyped lookback.
+4. `judge` renders, writes `--out` and applies `--fail-on`/`--strict`, exactly as `scan`.
 
 ### `scan`
 

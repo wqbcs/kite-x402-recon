@@ -35,6 +35,7 @@ re-submitting settlements, no writing to a chain.
 | `recon scan` | Reconcile one ledger batch against the chain window; render `text`, `json`, `markdown` or `csv`. `--from-block`/`--to-block` name the audited blocks explicitly, which is how a `capture` window is audited one-to-one. |
 | `recon inspect` | Judge one settlement — or a queue of them — by transaction hash, without a window pass (`text`, `json`, `markdown`). |
 | `recon capture` | Rebuild a ledger file from the token transfers a block range contains (recovery path). |
+| `recon audit` | Capture a block range and judge that ledger against exactly those blocks, in one command (`--ledger` is written and then read): the report cannot name a different window than the one that was captured. |
 | `recon verify` | Recompute a report's fingerprint from the file alone and compare it with the one it carries: `0` unchanged, `1` edited, `66` no usable digest. Reads no config and no chain. |
 | `recon serve` | Expose the same report over a small read-only HTTP API (`/healthz`, `/api/v1/reconcile`). |
 
@@ -209,6 +210,18 @@ audit exactly those blocks:
 recon --config recon.example.toml scan --format json \
   --from-block 22045179 --to-block 22045329 --out report.json
 ```
+
+Better: one command that does both, so the ledger and the report cannot disagree about scope:
+
+```bash
+recon --config recon.example.toml audit \
+  --from-block 22045179 --to-block 22045329 --ledger captured.jsonl --out report.json
+# mode=live chain_id=2368 blocks=22045179..22045329 receiver=0x… records=2 out=captured.jsonl
+# then the report, whose search.from_block/to_block are the same two numbers
+```
+
+`audit` resolves the range once and hands the same window to the capture and the judge; a capture
+that cannot be proven complete (`66`/`69`/`70`/`73`/`78`) returns before any report is printed.
 
 Two things to know:
 
