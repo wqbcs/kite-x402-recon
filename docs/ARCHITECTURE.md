@@ -50,7 +50,8 @@ src/
                  (kite-x402-hono SettlementReceipt export), HttpLedger, MemoryLedger
   reconcile.rs   Reconciler: per-record judgement, duplicate-claim detection, orphan detection
   lookup.rs      one-transaction lookup shared by `recon inspect` and the HTTP record endpoint
-  doctor.rs      pre-flight checks: chain id, tip, token decimals, ledger, bind, auth, alerts
+  doctor.rs      pre-flight checks: chain id, tip, token decimals, ledger, bind, auth, alerts,
+                 and whether one pass' window covers the `serve --watch` tick
                  (`Check`/`Status` ladder; read-only, names a fix per finding)
   changes.rs     run history + report diff behind `/api/v1/changes` (no hashing, no deps)
   metrics.rs     Prometheus registry, counters/gauges for `/metrics`

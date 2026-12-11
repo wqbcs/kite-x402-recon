@@ -1156,3 +1156,56 @@ to the real moment.
 - Mainnet presets exist but are not exercised by CI; verify the contract and decimals yourself.
 - Log search is bounded by `search_lookback_blocks`, not by timestamps.
 
+## Window coverage: the two settings that decide whether consecutive runs tile (2026-12-11)
+
+`serve --watch` audits a trailing window per tick. Nothing in a single run can prove the previous
+tick ended where this one starts: if the window is narrower than the tick, the blocks in between are
+searched by neither, and a transfer that settled there is not `pending` and not an orphan — it never
+appears. `recon doctor` now reads `window_minutes` (times the measured block time, the arithmetic
+`Reconciler` itself uses) against `refresh_seconds`.
+
+The bundled mock chain declares 12 s blocks, so the arithmetic is exact and reproducible:
+
+```text
+$ RECON_WATCH=true RECON_REFRESH_SECONDS=3600 RECON_WINDOW_MINUTES=1 \
+    recon --config recon.example.toml doctor
+recon doctor: mode=mock chain_id=2368 checks=10
+[ok  ] config     chain 2368 (mock) · ledger fixtures/ledger.jsonl · receiver 0x2222…2222 · window 1m
+[skip] chain.id   mock fixture; nothing to compare with chain.chain_id 2368
+[ok  ] chain.tip  block 1000 in 0 ms
+[fail] window.coverage one pass searches about 60s of blocks (12s/block) but watch reconciles every 3600s: about 3540s of chain history falls between two runs and is never audited
+       fix: set [reconcile] window_minutes to at least 60, or [server] refresh_seconds to 60 or less, so consecutive windows tile the chain
+[ok  ] token      0x3333…3333 reports 6 decimals, matching config
+[ok  ] token.symbol token reports symbol USDT
+[ok  ] ledger     file:fixtures/ledger.jsonl holds 7 records
+[ok  ] server.bind 127.0.0.1:8081 is free to bind
+[ok  ] auth       no token in $RECON_API_TOKEN; loopback bind, unauthenticated by design
+[warn] alerts     server.watch is on but server.webhook_url is empty: flips are reconciled but never pushed
+       fix: set server.webhook_url (https for a remote receiver) or read /api/v1/changes?since= yourself
+summary: 7 ok, 1 warn, 1 fail, 1 skip (exit 2)
+```
+
+Lowering the tick to 30 s flips the same pair to `ok` (the 60 s window then covers a 30 s tick), and
+with `watch` off the check is `skip` — a poll-driven service has no two runs that must tile:
+
+```text
+$ RECON_WATCH=true RECON_REFRESH_SECONDS=30 RECON_WINDOW_MINUTES=1 \
+    recon --config recon.example.toml doctor | grep -E 'window.coverage|summary'
+[ok  ] window.coverage one pass searches about 60s of blocks (12s/block), tiling a 30s tick
+summary: 8 ok, 1 warn, 0 fail, 1 skip (exit 1)
+
+$ recon --config recon.example.toml doctor | grep -E 'window.coverage|summary'
+[skip] window.coverage watch is off: a poll-driven service reconciles when asked, so no two runs have to tile
+summary: 8 ok, 0 warn, 0 fail, 2 skip (exit 0)
+```
+
+What it proves: the configuration pair that produces silent holes in a `--watch` deployment is
+refused before the first run, with both knobs named; the same arithmetic the reconciler applies is
+what the check applies, so a pass is not a guess.
+
+What it does **not** prove: that the runs *did* tile. The check reads settings and a measured block
+time, not the wall clock of the previous tick, and a run slower than its tick (a hung RPC, a long
+ledger read) can still open a hole the configuration cannot. It also says nothing about a
+non-monotonic window from `--at-block` replays, which are not part of the watch loop.
+
+

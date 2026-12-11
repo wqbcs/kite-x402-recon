@@ -7,6 +7,15 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `recon doctor` check `window.coverage`: reads `serve --watch`'s two settings together. A trailing
+  window narrower than `refresh_seconds` leaves the blocks between two runs searched by neither,
+  so a transfer that settled there is not `pending` and not an orphan — it is invisible, and the
+  report still reads like a clean audit. No single run can see the hole; only `window_minutes`
+  (times the measured block time, the same arithmetic the reconciler uses) against the tick can.
+  The check `fail`s with both knobs named (`raise window_minutes to at least N, or lower
+  refresh_seconds to N or less`), `skip`s when `watch` is off or block time cannot be measured,
+  and never writes anything. Three unit tests: a narrow window under a wide tick, a tiling pair
+  plus the watch-off skip, and the unaligned lookback sized by the measured block time.
 - `recon audit --ledger <file>`: capture a block range and judge that ledger against exactly the
   blocks it was read from, in one command. The pair `capture --from-block … --to-block …` then
   `scan --from-block … --to-block …` already lined up, but only while the operator retyped both

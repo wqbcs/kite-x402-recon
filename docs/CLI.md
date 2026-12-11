@@ -361,6 +361,7 @@ configured as, does the chain agree, does the ledger parse, can I serve.
 | `config` | mode, chain id, ledger target, receiver, window — a header for the rest | never (an unreadable config exits `78` before any check) |
 | `chain.id` | `eth_chainId` equals `chain.chain_id` | the RPC serves another chain (every verdict would be judged on the wrong network); `skip` in mock mode, where there is no RPC to disagree |
 | `chain.tip` | `eth_blockNumber` answers, with the round-trip in ms | unreachable endpoint, wrong URL, rate limit |
+| `window.coverage` | the window one pass searches covers the `refresh_seconds` tick when `serve --watch` is on (aligned: `window_minutes × measured block time`; otherwise `search_lookback_blocks × measured block time`) | the window is narrower than the tick: the blocks between two runs are searched by neither, so a transfer that settled there is invisible rather than `pending`; `skip` when `watch` is off or the block time cannot be measured |
 | `token` | `decimals()` equals `chain.token_decimals` | a different scale (amounts would compare against another number) or a contract without the ERC-20 methods |
 | `token.symbol` | the address is the token you think it is | never fatal: informational, the decimals check already decided |
 | `ledger` | the configured source parses; record count; duplicate claims | unreadable/absent ledger (`fail`); an empty one (`warn`) |

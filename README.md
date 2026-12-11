@@ -167,20 +167,28 @@ turns paid invoices into `pending`, a token with different decimals turns a corr
 the fact and the fix in one pass, without writing anything:
 
 ```text
-$ RECON_CHAIN_MODE=live RECON_TOKEN_ADDRESS=0x0fF5393387ad2f9f691FD6Fd28e07E3969e27e63 \
-  RECON_TOKEN_DECIMALS=18 recon --config recon.example.toml doctor
-recon doctor: mode=live chain_id=2368 checks=9
-[ok  ] config     chain 2368 (live) · ledger fixtures/ledger.jsonl · receiver 0x2222…2222 · window 60m
-[ok  ] chain.id   RPC reports chain 2368, matching chain.chain_id
-[ok  ] chain.tip  block 22045677 in 300 ms
-[ok  ] token      0x0fF5…7e63 reports 18 decimals, matching config
+$ recon --config recon.example.toml doctor
+recon doctor: mode=mock chain_id=2368 checks=10
+[ok  ] config     chain 2368 (mock) · ledger fixtures/ledger.jsonl · receiver 0x2222…2222 · window 60m
+[skip] chain.id   mock fixture; nothing to compare with chain.chain_id 2368
+[ok  ] chain.tip  block 1000 in 0 ms
+[skip] window.coverage watch is off: a poll-driven service reconciles when asked, so no two runs have to tile
+[ok  ] token      0x3333…3333 reports 6 decimals, matching config
 [ok  ] token.symbol token reports symbol USDT
 [ok  ] ledger     file:fixtures/ledger.jsonl holds 7 records
 [ok  ] server.bind 127.0.0.1:8081 is free to bind
 [ok  ] auth       no token in $RECON_API_TOKEN; loopback bind, unauthenticated by design
 [ok  ] alerts     push alerts disabled; flips are visible on /api/v1/changes?since=
-summary: 9 ok, 0 warn, 0 fail, 0 skip (exit 0)
+summary: 8 ok, 0 warn, 0 fail, 2 skip (exit 0)
 ```
+
+That block is the output of running the command in a checkout (`mode=mock` replays the bundled
+fixture; switch with `RECON_CHAIN_MODE=live` and the chain-id and token lines compare against the
+RPC instead of being skipped). Only the `server.bind` line depends on what else is listening. The
+`window.coverage` line is the one that reads two settings together: `serve --watch` audits a trailing
+window per tick, and a window narrower than `refresh_seconds` leaves the blocks between two runs
+searched by neither — a transfer there is not `pending`, it is invisible. `doctor` fails that pair
+(`2`) and names both knobs, instead of leaving it to be discovered by a missing payment.
 
 Exit codes are a CI gate: `0` healthy, `1` warnings only (alerts off, a port already claimed by the
 service you are checking), `2` a check failed — a report from this configuration cannot be trusted

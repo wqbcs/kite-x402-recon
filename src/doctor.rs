@@ -380,6 +380,70 @@ fn alert_check(config: &Config) -> Check {
     )
 }
 
+/// The seconds of chain history one pass searches, from the same arithmetic
+/// `Reconciler` uses, so the check cannot disagree with the run it predicts.
+fn searched_window_seconds(config: &Config, block_seconds: u64) -> u64 {
+    let per_block = block_seconds.max(1);
+    if config.reconcile.align_window {
+        crate::capture::blocks_for_window(config.reconcile.window_minutes, per_block)
+            .saturating_mul(per_block)
+    } else {
+        config
+            .reconcile
+            .search_lookback_blocks
+            .saturating_mul(per_block)
+    }
+}
+
+/// `serve --watch` audits a trailing window per tick. A window narrower than the
+/// tick interval leaves the blocks between two runs searched by neither: a
+/// transfer that settled there is not `pending` and not an orphan, it is
+/// invisible, and the report still reads like a clean audit. No single run can
+/// notice the hole — only the two settings, read together, say how wide the
+/// window is and how often the runs happen.
+async fn window_coverage(
+    config: &Config,
+    chain: &(dyn ChainClient + Send + Sync),
+    tip: u64,
+) -> Check {
+    if !config.server.watch {
+        return Check::skip(
+            "window.coverage",
+            "watch is off: a poll-driven service reconciles when asked, so no two runs have to tile",
+        );
+    }
+    let block_seconds = match crate::capture::average_block_seconds(chain, tip).await {
+        Ok(seconds) => seconds,
+        Err(e) => {
+            return Check::skip(
+                "window.coverage",
+                format!("cannot measure block time, so the searched window cannot be sized: {e}"),
+            )
+        }
+    };
+    let window = searched_window_seconds(config, block_seconds);
+    let refresh = config.server.refresh_seconds;
+    if window < refresh {
+        let gap = refresh - window;
+        let needed = refresh.div_ceil(60).max(1);
+        return Check::fail(
+            "window.coverage",
+            format!(
+                "one pass searches about {window}s of blocks ({block_seconds}s/block) but watch reconciles every {refresh}s: about {gap}s of chain history falls between two runs and is never audited"
+            ),
+            format!(
+                "set [reconcile] window_minutes to at least {needed}, or [server] refresh_seconds to {window} or less, so consecutive windows tile the chain"
+            ),
+        );
+    }
+    Check::ok(
+        "window.coverage",
+        format!(
+            "one pass searches about {window}s of blocks ({block_seconds}s/block), tiling a {refresh}s tick"
+        ),
+    )
+}
+
 /// Checks that read the chain. A mock install still runs them: a fixture carries
 /// its own tip and token, and a fixture that disagrees with the config is the
 /// same class of bug as a live RPC that does.
@@ -420,7 +484,8 @@ pub async fn chain_checks(config: &Config, chain: &(dyn ChainClient + Send + Syn
     }
 
     let started = Instant::now();
-    checks.push(match chain.tip().await {
+    let tip = chain.tip().await;
+    checks.push(match &tip {
         Ok(tip) => Check::ok(
             "chain.tip",
             format!("block {tip} in {} ms", started.elapsed().as_millis()),
@@ -429,6 +494,16 @@ pub async fn chain_checks(config: &Config, chain: &(dyn ChainClient + Send + Syn
             "chain.tip",
             format!("eth_blockNumber failed: {e}"),
             "the audit cannot start without a tip: check chain.rpc_url, chain.timeout_ms and the provider's rate limit",
+        ),
+    });
+
+    // The window check needs a tip to measure block time against, and it is the
+    // only check whose subject is the *relationship* between two settings.
+    checks.push(match tip {
+        Ok(tip) => window_coverage(config, chain, tip).await,
+        Err(_) => Check::skip(
+            "window.coverage",
+            "no tip, so the window a run searches cannot be sized",
         ),
     });
 
@@ -657,5 +732,62 @@ mod tests {
             probe_bind("not a bind address"),
             BindProbe::Unusable(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_window_narrower_than_the_tick_is_a_failure_that_names_both_knobs() {
+        let chain = crate::mock::in_memory(2368, 1000, Vec::new(), Vec::new());
+        let mut config = config();
+        config.server.watch = true;
+        config.server.refresh_seconds = 3600;
+        config.reconcile.window_minutes = 1;
+        let check = window_coverage(&config, &chain, 1000).await;
+        assert_eq!(check.status, Status::Fail);
+        assert_eq!(check.name, "window.coverage");
+        assert!(
+            check.detail.contains("about 60s of blocks"),
+            "{}",
+            check.detail
+        );
+        assert!(check.detail.contains("never audited"), "{}", check.detail);
+        let fix = check.fix.as_deref().unwrap_or_default();
+        assert!(fix.contains("window_minutes to at least 60"), "{fix}");
+        assert!(fix.contains("refresh_seconds to 60"), "{fix}");
+    }
+
+    #[tokio::test]
+    async fn a_tiling_window_passes_and_a_poll_driven_service_has_no_window_to_tile() {
+        let chain = crate::mock::in_memory(2368, 1000, Vec::new(), Vec::new());
+        let mut config = config();
+        config.server.watch = true;
+        config.server.refresh_seconds = 30;
+        assert_eq!(
+            window_coverage(&config, &chain, 1000).await.status,
+            Status::Ok
+        );
+        config.server.watch = false;
+        config.server.refresh_seconds = 3600;
+        config.reconcile.window_minutes = 1;
+        let skipped = window_coverage(&config, &chain, 1000).await;
+        assert_eq!(skipped.status, Status::Skip);
+        assert!(skipped.fix.is_none(), "a skip must not carry a fix");
+    }
+
+    #[tokio::test]
+    async fn the_lookback_is_sized_with_the_measured_block_time_when_alignment_is_off() {
+        let chain = crate::mock::in_memory(2368, 1000, Vec::new(), Vec::new());
+        let mut config = config();
+        config.server.watch = true;
+        config.server.refresh_seconds = 3600;
+        config.reconcile.align_window = false;
+        config.reconcile.search_lookback_blocks = 5;
+        assert_eq!(
+            window_coverage(&config, &chain, 1000).await.status,
+            Status::Fail
+        );
+        config.reconcile.search_lookback_blocks = 400;
+        let ok = window_coverage(&config, &chain, 1000).await;
+        assert_eq!(ok.status, Status::Ok);
+        assert!(ok.detail.contains("4800s of blocks"), "{}", ok.detail);
     }
 }
