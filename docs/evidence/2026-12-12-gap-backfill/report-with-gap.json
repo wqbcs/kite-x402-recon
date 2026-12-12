@@ -1,0 +1,36 @@
+{
+  "anchored": false,
+  "chain_id": 2368,
+  "chain_tip": 1420,
+  "coverage": {
+    "previous_from_block": 1350,
+    "previous_to_block": 1360,
+    "uncovered_blocks": 49,
+    "uncovered_from": 1361,
+    "uncovered_to": 1409
+  },
+  "fingerprint": "sha256:b3d698b9b168029b9546e5d28d8f6682b1d80584503b94bc1448362155e1b0cc",
+  "generated_at": "2026-12-12T00:21:30Z",
+  "mode": "live",
+  "orphans": [],
+  "receiver": "0x2222222222222222222222222222222222222222",
+  "records": [],
+  "run_id": "r7",
+  "search": {
+    "block_seconds": null,
+    "from_block": 1410,
+    "lookback_blocks": 10,
+    "to_block": 1420
+  },
+  "summary": {
+    "duplicates": 0,
+    "failed": 0,
+    "matched": 0,
+    "mismatched": 0,
+    "orphans": 0,
+    "pending": 0,
+    "total": 0,
+    "unknown": 0
+  },
+  "window_minutes": 1
+}

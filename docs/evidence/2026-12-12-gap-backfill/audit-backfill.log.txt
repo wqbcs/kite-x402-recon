@@ -1,0 +1,35 @@
+2026-12-12T00:22:00.999220Z  INFO recon: configuration loaded mode="live" chain_id=2368 ledger=file
+2026-12-12T00:22:01.001383Z  INFO recon: auditing the blocks that report says no pass touched report=D:\xinjian\PR\kite-rs\kite-x402-recon\docs\evidence\2026-12-12-gap-backfill\report-with-gap.json uncovered_from=1361 uncovered_to=1409 uncovered_blocks=49
+mode=live chain_id=2368 blocks=1361..1409 receiver=0x2222222222222222222222222222222222222222 records=0 out=D:\xinjian\PR\kite-rs\kite-x402-recon\docs\evidence\2026-12-12-gap-backfill\backfill.jsonl
+2026-12-12T00:22:01.127271Z  INFO recon: ledger captured records=0 queries=1 splits=0 path=D:\xinjian\PR\kite-rs\kite-x402-recon\docs\evidence\2026-12-12-gap-backfill\backfill.jsonl from_block=1361 to_block=1409 start_block=1361 receiver=0x2222222222222222222222222222222222222222
+2026-12-12T00:22:01.127428Z  INFO recon: auditing the window just captured from_block=1361 to_block=1409 records=0
+2026-12-12T00:22:01.133167Z  INFO recon: report written path=D:\xinjian\PR\kite-rs\kite-x402-recon\docs\evidence\2026-12-12-gap-backfill\backfill-report.json
+{
+  "anchored": false,
+  "chain_id": 2368,
+  "chain_tip": 1840,
+  "fingerprint": "sha256:bdc2f2d14a7312c38502859035f57c9a08ca86b32a0f0beb85063a008adf1ea5",
+  "generated_at": "2026-12-12T00:22:01Z",
+  "mode": "live",
+  "orphans": [],
+  "receiver": "0x2222222222222222222222222222222222222222",
+  "records": [],
+  "search": {
+    "block_seconds": null,
+    "from_block": 1361,
+    "lookback_blocks": 48,
+    "to_block": 1409
+  },
+  "summary": {
+    "duplicates": 0,
+    "failed": 0,
+    "matched": 0,
+    "mismatched": 0,
+    "orphans": 0,
+    "pending": 0,
+    "total": 0,
+    "unknown": 0
+  },
+  "window_minutes": 1
+}
+2026-12-12T00:22:01.133244Z  INFO recon: scan finished total=0 matched=0 pending=0 mismatched=0 failed=0 orphans=0 exit_code=0

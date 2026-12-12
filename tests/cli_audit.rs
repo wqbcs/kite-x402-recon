@@ -199,3 +199,121 @@ fn the_report_written_to_out_is_the_report_printed() {
     std::fs::remove_file(&ledger).ok();
     std::fs::remove_file(&out).ok();
 }
+
+fn gap_path(name: &str) -> String {
+    let path = std::env::temp_dir().join(format!("recon-cli-audit-gap-{name}.json"));
+    let _ = std::fs::remove_file(&path);
+    path.to_string_lossy().to_string()
+}
+
+#[test]
+fn audit_backfills_the_blocks_a_report_says_nobody_audited() {
+    let gap = gap_path("named");
+    let body = serde_json::json!({
+        "chain_tip": 1360,
+        "search": {"from_block": 1350, "to_block": 1360},
+        "coverage": {
+            "previous_from_block": 1290,
+            "previous_to_block": 1300,
+            "uncovered_from": 400,
+            "uncovered_to": 600,
+            "uncovered_blocks": 201,
+        },
+    });
+    if let Err(e) = std::fs::write(&gap, body.to_string()) {
+        panic!("cannot write the gap report: {e}");
+    }
+    let ledger = ledger_path("gap");
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "audit",
+        "--from-gap",
+        &gap,
+        "--ledger",
+        &ledger,
+        "--format",
+        "json",
+    ]);
+    assert!(output.status.success(), "audit exited non-zero");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let report = report_from(&stdout);
+    // The two numbers came out of the report, so nobody retyped them.
+    assert_eq!(report["search"]["from_block"], 400);
+    assert_eq!(report["search"]["to_block"], 600);
+    assert_eq!(report["search"]["lookback_blocks"], 200);
+
+    std::fs::remove_file(&ledger).ok();
+    std::fs::remove_file(&gap).ok();
+}
+
+#[test]
+fn a_report_without_a_gap_reads_no_blocks() {
+    let gap = gap_path("none");
+    if let Err(e) = std::fs::write(&gap, serde_json::json!({"chain_tip": 1000}).to_string()) {
+        panic!("cannot write the report: {e}");
+    }
+    let ledger = ledger_path("none-gap");
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "audit",
+        "--from-gap",
+        &gap,
+        "--ledger",
+        &ledger,
+    ]);
+    assert!(output.status.success(), "audit exited non-zero");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("gap=none"),
+        "audit did not say there is nothing to backfill; stdout was: {stdout}"
+    );
+    // A report that says no pass skipped anything must not spend a chain read
+    // writing a ledger nobody asked for.
+    assert!(
+        !Path::new(&ledger).exists(),
+        "audit wrote a ledger for a report with no gap"
+    );
+
+    std::fs::remove_file(&gap).ok();
+}
+
+#[test]
+fn a_report_edited_after_its_digest_is_refused() {
+    let gap = gap_path("edited");
+    let body = serde_json::json!({
+        "coverage": {"uncovered_from": 400, "uncovered_to": 600},
+        "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    });
+    if let Err(e) = std::fs::write(&gap, body.to_string()) {
+        panic!("cannot write the edited report: {e}");
+    }
+    let ledger = ledger_path("edited");
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "audit",
+        "--from-gap",
+        &gap,
+        "--ledger",
+        &ledger,
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "an edited report must stop the backfill"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).is_empty(),
+        "a refused backfill must not print a report"
+    );
+    assert!(
+        !Path::new(&ledger).exists(),
+        "a refused backfill must not write a ledger"
+    );
+
+    std::fs::remove_file(&gap).ok();
+}

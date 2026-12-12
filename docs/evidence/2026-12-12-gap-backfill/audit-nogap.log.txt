@@ -1,0 +1,2 @@
+2026-12-12T00:22:01.413097Z  INFO recon: configuration loaded mode="live" chain_id=2368 ledger=file
+gap=none report=D:\xinjian\PR\kite-rs\kite-x402-recon\docs\evidence\2026-12-12-gap-backfill\report-without-gap.json

@@ -107,6 +107,15 @@ enum Command {
     /// ledger. The two halves cannot drift apart, because the audited range is
     /// the captured range — not a lookback somebody retyped afterwards.
     Audit {
+        /// Backfill the blocks a report says no pass touched: read
+        /// `coverage.uncovered_from` / `uncovered_to` from the report and audit
+        /// exactly that range, the way a human would retype the two numbers but
+        /// without the chance to mistype them. A report that names no gap asks
+        /// for nothing (exit 0, nothing read); one that carries a fingerprint no
+        /// longer matching its body is refused, because a range edited after the
+        /// digest was taken may name blocks that were audited perfectly well.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["from_block", "to_block", "window_minutes"])]
+        from_gap: Option<PathBuf>,
         /// First block, inclusive. Defaults to `to_block - search_lookback_blocks`.
         #[arg(long)]
         from_block: Option<u64>,
@@ -338,6 +347,7 @@ async fn run(cli: Cli) -> ExitCode {
             Err(code) => code,
         },
         Command::Audit {
+            from_gap,
             from_block,
             to_block,
             window_minutes,
@@ -354,6 +364,7 @@ async fn run(cli: Cli) -> ExitCode {
                 &config,
                 chain,
                 AuditArgs {
+                    from_gap,
                     from_block,
                     to_block,
                     window_minutes,
@@ -610,6 +621,7 @@ async fn judge(
 /// `recon audit`: the flags mirror `capture` plus the report's own, so one
 /// command reads like the two it replaces.
 struct AuditArgs {
+    from_gap: Option<PathBuf>,
     from_block: Option<u64>,
     to_block: Option<u64>,
     window_minutes: Option<u64>,
@@ -636,11 +648,37 @@ async fn audit_settlements(
     chain: std::sync::Arc<dyn ChainClient + Send + Sync>,
     args: AuditArgs,
 ) -> ExitCode {
+    let (from_block, to_block) = match args.from_gap.as_deref() {
+        None => (args.from_block, args.to_block),
+        Some(path) => match gap_window(path) {
+            Ok(Some((from, to))) => {
+                tracing::info!(
+                    report = %path.display(),
+                    uncovered_from = from,
+                    uncovered_to = to,
+                    uncovered_blocks = to - from + 1,
+                    "auditing the blocks that report says no pass touched"
+                );
+                (Some(from), Some(to))
+            }
+            Ok(None) => {
+                let line = format!("gap=none report={}\n", path.display());
+                return match write_stdout(&line) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        tracing::error!("cannot write to stdout: {e}");
+                        ExitCode::from(74)
+                    }
+                };
+            }
+            Err(code) => return ExitCode::from(code),
+        },
+    };
     let window = match capture_window(
         config,
         chain.as_ref(),
-        args.from_block,
-        args.to_block,
+        from_block,
+        to_block,
         args.window_minutes,
     )
     .await
@@ -696,6 +734,81 @@ async fn audit_settlements(
         args.out.as_deref(),
     )
     .await
+}
+
+/// Read the block range a report says no pass touched.
+///
+/// `serve --watch` writes `coverage` when two passes did not touch, naming the
+/// blocks between them. Those are exactly the two numbers
+/// `audit --from-block … --to-block …` wants, and this reads them out of the
+/// report instead of asking a human to retype them — the mistake `audit` was
+/// built to end, one step earlier in the chain.
+///
+/// A report that carries a fingerprint is checked against its own body first:
+/// a range edited after the digest was taken may name blocks that were audited
+/// perfectly well, and spending an `eth_getLogs` read on that claim is worse than
+/// stopping here. A report without a digest is still read — reports written
+/// before the fingerprint existed are common, and the operator already chose the
+/// file.
+fn gap_window(path: &std::path::Path) -> std::result::Result<Option<(u64, u64)>, u8> {
+    let body = match std::fs::read_to_string(path) {
+        Ok(body) => body,
+        Err(e) => {
+            tracing::error!("cannot read {}: {e}", path.display());
+            return Err(74);
+        }
+    };
+    let value: serde_json::Value = match serde_json::from_str(&body) {
+        Ok(value) => value,
+        Err(e) => {
+            tracing::error!("{} is not a JSON report: {e}", path.display());
+            return Err(66);
+        }
+    };
+    if !value.is_object() {
+        tracing::error!("{} is not one JSON object", path.display());
+        return Err(66);
+    }
+    let verification = match kite_x402_recon::fingerprint::verify_document(&value) {
+        Ok(verification) => verification,
+        Err(e) => {
+            tracing::error!("cannot verify {}: {e}", path.display());
+            return Err(66);
+        }
+    };
+    if verification.claims_a_digest() && !verification.matches() {
+        tracing::error!(
+            claimed = %verification.claimed.unwrap_or_default(),
+            recomputed = %verification.recomputed,
+            "{} no longer matches its fingerprint; refusing to backfill a range that may have been edited",
+            path.display()
+        );
+        return Err(1);
+    }
+    let Some(coverage) = value.get("coverage") else {
+        return Ok(None);
+    };
+    let uncovered_from = coverage
+        .get("uncovered_from")
+        .and_then(serde_json::Value::as_u64);
+    let uncovered_to = coverage
+        .get("uncovered_to")
+        .and_then(serde_json::Value::as_u64);
+    let (Some(from), Some(to)) = (uncovered_from, uncovered_to) else {
+        tracing::error!(
+            "{} has a coverage member without block numbers in uncovered_from/uncovered_to",
+            path.display()
+        );
+        return Err(66);
+    };
+    if from > to {
+        tracing::error!(
+            "{} names an empty or inverted gap ({from}..{to}); nothing can be audited",
+            path.display()
+        );
+        return Err(66);
+    }
+    Ok(Some((from, to)))
 }
 
 /// The exit gate a run asked for: `--fail-on` classes, plus `pending` when
@@ -1639,5 +1752,99 @@ fn verify_report(path: &std::path::Path, json: bool) -> ExitCode {
             tracing::error!("cannot write to stdout: {e}");
             ExitCode::from(74)
         }
+    }
+}
+
+#[cfg(test)]
+mod gap_tests {
+    use super::gap_window;
+    use std::path::PathBuf;
+
+    fn write_report(name: &str, body: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("recon-gap-window-{name}.json"));
+        if let Err(e) = std::fs::write(&path, body) {
+            panic!("cannot write the report: {e}");
+        }
+        path
+    }
+
+    fn write_json(name: &str, value: &serde_json::Value) -> PathBuf {
+        write_report(name, &value.to_string())
+    }
+
+    #[test]
+    fn a_report_without_a_gap_asks_for_nothing() {
+        for body in [
+            serde_json::json!({}),
+            serde_json::json!({"search": {"from_block": 900, "to_block": 1000}}),
+        ] {
+            let path = write_json("nogap", &body);
+            assert_eq!(gap_window(&path), Ok(None));
+        }
+    }
+
+    #[test]
+    fn a_gap_names_the_blocks_an_audit_should_read() {
+        let path = write_json(
+            "gap",
+            &serde_json::json!({
+                "chain_tip": 1360,
+                "search": {"from_block": 1350, "to_block": 1360},
+                "coverage": {
+                    "previous_from_block": 1290,
+                    "previous_to_block": 1300,
+                    "uncovered_from": 1301,
+                    "uncovered_to": 1349,
+                    "uncovered_blocks": 49,
+                },
+            }),
+        );
+        assert_eq!(gap_window(&path), Ok(Some((1301, 1349))));
+    }
+
+    #[test]
+    fn a_coverage_member_without_block_numbers_cannot_be_backfilled() {
+        for body in [
+            serde_json::json!({"coverage": {"uncovered_blocks": 49}}),
+            serde_json::json!({"coverage": {"uncovered_from": "1301", "uncovered_to": 1349}}),
+            serde_json::json!({"coverage": {"uncovered_from": 1349, "uncovered_to": 1301}}),
+        ] {
+            let path = write_json("unreadable", &body);
+            assert_eq!(gap_window(&path), Err(66));
+        }
+    }
+
+    #[test]
+    fn a_gap_a_producer_wrote_verifies_but_an_edited_one_does_not() {
+        let mut value = serde_json::json!({
+            "coverage": {"uncovered_from": 1301, "uncovered_to": 1349},
+        });
+        let digest = match kite_x402_recon::fingerprint::of_document(&value) {
+            Ok(digest) => digest,
+            Err(e) => panic!("cannot fingerprint the fixture: {e}"),
+        };
+        value["fingerprint"] = serde_json::json!(digest);
+
+        let produced = write_json("fingerprinted", &value);
+        assert_eq!(gap_window(&produced), Ok(Some((1301, 1349))));
+
+        // Moving one end after the digest was taken must stop the backfill: the
+        // range may name blocks that were audited perfectly well.
+        value["coverage"]["uncovered_to"] = serde_json::json!(1499);
+        let edited = write_json("edited", &value);
+        assert_eq!(gap_window(&edited), Err(1));
+    }
+
+    #[test]
+    fn a_missing_or_non_json_file_is_not_a_gap() {
+        let missing = std::env::temp_dir().join("recon-gap-window-does-not-exist.json");
+        let _ = std::fs::remove_file(&missing);
+        assert_eq!(gap_window(&missing), Err(74));
+
+        let not_json = write_report("not-json", "range 1301..1349");
+        assert_eq!(gap_window(&not_json), Err(66));
+
+        let array = write_report("array", "[1, 2]");
+        assert_eq!(gap_window(&array), Err(66));
     }
 }

@@ -1,0 +1,2 @@
+2026-12-12T00:22:31.452498Z  INFO recon: configuration loaded mode="live" chain_id=2368 ledger=file
+2026-12-12T00:22:31.454030Z ERROR recon: D:\xinjian\PR\kite-rs\kite-x402-recon\docs\evidence\2026-12-12-gap-backfill\report-edited.json no longer matches its fingerprint; refusing to backfill a range that may have been edited claimed=sha256:b3d698b9b168029b9546e5d28d8f6682b1d80584503b94bc1448362155e1b0cc recomputed=sha256:be9c756c1d55fac57d5a952d09cb5d71962d948bf3d9968cfd650f3cf89834df
