@@ -103,5 +103,6 @@ ERROR recon: …\report-edited.json no longer matches its fingerprint; refusing 
   precisely because that is the case it is meant to catch.
 - That a backfill is always runnable where the hole is. A range above the node's head reads empty —
   which is why step 3 restarted the node rather than auditing `1361..1409` against a tip of `1060`.
-  `capture` has always trusted an operator-supplied `--to-block`, and this slice inherits that
-  boundary instead of adding a check only `--from-gap` would get.
+  At the time of this run `capture` still trusted an operator-supplied `--to-block`; that boundary
+  is closed the next day in `capture_window`, so a range above the tip now exits `78` instead of
+  being read (see [`../2026-12-13-above-tip/`](../2026-12-13-above-tip/)).

@@ -1324,8 +1324,64 @@ in four reports while only the last survives in a served one; that the hole is c
 the backfill writes a ledger and a report for those blocks, and the live loop would report the same
 hole again unless its configuration changed; that a backfill is always runnable where it is needed —
 a range above the node's head reads empty, which is why this run raised the mock's tip past `1409`
-first, and `capture`'s long-standing habit of trusting an operator-supplied `--to-block` is a
-boundary this slice inherits rather than fixes; or anything about a report rewritten together with
-its digest, since the fingerprint detects a changed body, it does not sign one.
+first (a range above the head is now refused outright, see the next section); or anything about a
+report rewritten together with its digest, since the fingerprint detects a changed body, it does not
+sign one.
+
+## A range above the head is refused instead of read empty (2026-12-13)
+
+The slice above left one sentence on the table: "a range above the node's head reads empty", and
+`capture` trusted whatever `--to-block` it was given. On a real node that is the same answer as a
+block that exists and holds no transfers, so a mistyped year-scale block number, or a report whose
+`coverage` was written by a loop configured with a lookahead, could produce a ledger and a report
+that read exactly like a finished one. `scan` refused such a range (`78`) from the start; `capture`
+did not.
+
+The check now sits in `capture_window`, the single function `capture` and `audit` resolve their
+range through, so the explicit-pair path and the `--from-gap` path share it:
+
+Three commands, one mock node with `tip=1000` (`recon.example.toml`), all three refused before a
+single `eth_getLogs`:
+
+```text
+$ ./recon --config recon.example.toml capture --from-block 1900 --to-block 2000 --out above-tip.jsonl
+exit=78  stdout_bytes=0  ledger_written=False
+ERROR recon: to_block is above the chain tip: a range above the head reads empty, so it cannot be proven complete to_block=2000 tip=1000
+
+$ ./recon --config recon.example.toml audit --from-block 1900 --to-block 2000 --ledger above-tip.jsonl
+exit=78  stdout_bytes=0  ledger_written=False
+ERROR recon: to_block is above the chain tip: … to_block=2000 tip=1000
+
+$ ./recon --config recon.example.toml audit --from-gap gap-above-tip.json --ledger gap-above-tip.jsonl
+INFO  recon: auditing the blocks that report says no pass touched uncovered_from=1361 uncovered_to=1409 uncovered_blocks=49
+exit=78  stdout_bytes=0  ledger_written=False
+ERROR recon: to_block is above the chain tip: … to_block=1409 tip=1000
+```
+
+The third case is the one worth reading twice: the report's gap was accepted (its `coverage` was
+readable, the pair was not inverted, and the report carried no fingerprint to distrust), the INFO
+line names exactly the blocks a backfill would have read, and only the tip check stopped it. That
+is the ordering the code intends — parse the report, then check the range against the head — so a
+malformed report still answers `66` and an edited one still answers `1`, and neither of those codes
+gets swallowed by the new rule.
+
+What it proves: `capture`, an explicit-range `audit` and a `--from-gap` audit all refuse a range
+that ends above the tip with `78`, empty stdout and no ledger file, so a window that does not exist
+yet cannot come back as a report that looks whole; the refusal is one rule in one function rather
+than a patch on one flag; and a legal gap above the tip is refused *after* the report's own checks,
+so the codes for a malformed or edited report are unchanged.
+
+What it does **not** prove: that the tip read is fresh — it is the same per-run `chain.tip()` the
+command already used, so a node one block behind refuses a range the network would accept, which is
+the safe direction but not a guarantee about latency; that a range above the head is the only way to
+read empty — `eth_getLogs` against an archive-limited endpoint can return empty for old blocks too,
+and this check cannot see that; or anything about a live node, since these runs are `mock` and the
+`live` path only differs in who answers `eth_blockNumber`.
+
+Raw output: [`docs/evidence/2026-12-13-above-tip/`](evidence/2026-12-13-above-tip/). The logs are
+timestamped `2026-12-12T15:57Z`, i.e. `2026-12-13 00:57` JST, which is why they sit in a
+`2026-12-13` directory.
+
+
 
 

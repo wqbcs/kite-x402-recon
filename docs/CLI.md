@@ -252,7 +252,7 @@ gateway ledger to audit (or it was lost), or to seed a regression fixture from r
 | --- | --- | --- |
 | `--from-block <n>` | `to_block - search_lookback_blocks` | First block, inclusive. |
 | `--window-minutes <n>` | off | Derive `from_block` from an audit window using the chain's measured block time (two `eth_getBlockByNumber` calls). Conflicts with `--from-block`. |
-| `--to-block <n>` | current tip | Last block, inclusive. |
+| `--to-block <n>` | current tip | Last block, inclusive. Refused (`78`) when ahead of the tip: a block that does not exist reads empty, and an empty read cannot be told apart from a complete one. |
 | `--receiver <addr>` | `reconcile.receiver` | Keep only transfers paid to this address. |
 | `--chunk-limit <n>` | `reconcile.max_records` | Transfers per `eth_getLogs` page. Must be `>= 2`: a one-record page is full for every block and proves nothing. |
 | `--resume` | off | Continue the capture described by `<out>.checkpoint.json` instead of starting over. |
@@ -321,8 +321,14 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   even when zero transfers were found (an empty receiver is a valid answer). Progress is logged as
   `queries=` and `splits=` so an operator can see how much a window cost.
 - Exit codes: `78` bad block range / receiver / missing token address / `--chunk-limit 1` / a
-  refused resume, `69` RPC failure, `70` a captured record that will not serialise, `73` cannot
-  write the ledger or its checkpoint, `66` one block alone filled the page (see above).
+  refused resume / a `--to-block` above the tip, `69` RPC failure, `70` a captured record that will
+  not serialise, `73` cannot write the ledger or its checkpoint, `66` one block alone filled the
+  page (see above).
+- A range that ends above the tip is refused before the first query. Blocks above the head do not
+  exist yet, and an `eth_getLogs` for them answers empty — the same answer a block with no transfers
+  gives. Reading two zeros and calling the window complete would be a report that cannot be told
+  apart from a real one, so `--to-block 2000` against a tip of 1000 exits `78` with empty stdout and
+  no ledger file.
 
 ## `recon audit`
 
@@ -334,9 +340,9 @@ range is resolved once, and the ledger written from it is the ledger judged.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--from-block <n>` | `to_block - search_lookback_blocks` | First block, inclusive. |
-| `--to-block <n>` | current tip | Last block, inclusive. |
+| `--to-block <n>` | current tip | Last block, inclusive. Refused (`78`) when ahead of the tip, by the capture's own rule. |
 | `--window-minutes <n>` | off | Derive `from_block` from the chain's measured block time. Conflicts with `--from-block`. |
-| `--from-gap <file>` | – | Take the range from a served report's `coverage.uncovered_from`/`uncovered_to` instead of a flag. Conflicts with `--from-block`, `--to-block` and `--window-minutes`. `gap=none` (a report without `coverage`) exits `0` and reads nothing; a report edited after its `fingerprint` exits `1`. |
+| `--from-gap <file>` | – | Take the range from a served report's `coverage.uncovered_from`/`uncovered_to` instead of a flag. Conflicts with `--from-block`, `--to-block` and `--window-minutes`. `gap=none` (a report without `coverage`) exits `0` and reads nothing; a report edited after its `fingerprint` exits `1`; a gap that ends above the tip is refused `78`, by the same rule an explicit `--to-block` gets. |
 | `--receiver <addr>` | `reconcile.receiver` | Capture, and audit, only transfers paid to this address. |
 | `--chunk-limit <n>` | `reconcile.max_records` | Transfers per `eth_getLogs` page; must be `>= 2`. |
 | `--resume` | off | Continue the capture described by `<ledger>.checkpoint.json`. |
@@ -362,9 +368,9 @@ recon --config recon.toml audit --window-minutes 1440 --ledger ledger-24h.jsonl 
 - An explicit range is not a wall-clock window: `block_seconds` stays null even when
   `reconcile.align_window` is on, because there is no measurement to align to.
 - A capture that cannot be proven complete stops the run before any report exists: `78` (bad
-  range, receiver, or page size) and `66` (one block alone filled its page) come back with an
-  empty stdout, because judging a short read would turn an incomplete window into a report that
-  looks whole.
+  range, receiver, page size, or a `--to-block` above the tip) and `66` (one block alone filled its
+  page) come back with an empty stdout, because judging a short read would turn an incomplete window
+  into a report that looks whole.
 - Exit codes are the union of `capture`'s (`78`/`69`/`70`/`73`/`66`) and the report gate's
   (`0`/`1`/`2`). A capture failure wins; `--fail-on` and `--strict` decide the rest.
 - `--from-gap` is the gap's reader, not its writer: it names the blocks the report says no pass

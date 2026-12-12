@@ -7,6 +7,16 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `capture` and `audit` refuse a range whose `--to-block` is above the chain tip (`78`, before any
+  `eth_getLogs` call). A range above the head reads empty on a real node, and an empty read is
+  indistinguishable from "no transfers" — so a backfill or a capture could have turned a window that
+  does not exist yet into a ledger and a report that look complete. The check sits in
+  `capture_window`, the one function both commands resolve their range through, so an explicit
+  `--from-block/--to-block` audit and an `audit --from-gap <report>` naming a hole above the head are
+  refused by the same rule instead of one flag getting a private patch. `scan` already had it (`78`);
+  this closes the gap on the capture side. Three CLI tests (capture above the tip, an explicit audit
+  range above the tip, a gap above the tip) assert exit `78`, empty stdout and no ledger file. Raw
+  output: [`docs/evidence/2026-12-13-above-tip/`](docs/evidence/2026-12-13-above-tip/).
 - `audit` can take its range from a served report (`--from-gap <report>`) and audit exactly the blocks
   `serve --watch` said no pass touched, so closing a hole no longer means copying
   `uncovered_from`/`uncovered_to` out of JSON by hand. The pair is read only after the report's

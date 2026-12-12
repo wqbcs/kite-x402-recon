@@ -230,6 +230,10 @@ recon --config recon.example.toml audit \
 
 `audit` resolves the range once and hands the same window to the capture and the judge; a capture
 that cannot be proven complete (`66`/`69`/`70`/`73`/`78`) returns before any report is printed.
+A range that ends above the chain tip is refused (`78`) by both `capture` and `audit` before any
+`eth_getLogs` call: blocks that do not exist yet read empty on a real node, and "empty" must not be
+proofread as "complete". `--from-gap` inherits the same check, so a report naming a hole above the
+head cannot be backfilled into a ledger that looks finished.
 
 If the range came from a watch loop rather than from you, do not retype it:
 

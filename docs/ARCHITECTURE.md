@@ -101,6 +101,10 @@ docs/
    or inverted range before any RPC. `--from-gap` is resolved first: `gap_window` (`main.rs`) reads
    the report, verifies its `fingerprint`, and returns `Ok(None)` when the report names no hole, in
    which case the command prints `gap=none`, reads no blocks and writes no ledger.
+   The resolved `to_block` is then compared with the tip the same function already holds: a range
+   ending above the head is `78`, because those blocks do not exist and `eth_getLogs` answers empty
+   for them exactly as it does for a block with no transfers. The rule lives here rather than in
+   each caller so `capture`, an explicit-range `audit` and `--from-gap` cannot disagree about it.
 2. `capture_ledger_records` reads that window into `--ledger` (pages, checkpoints, `66` when one
    block alone fills a page) and returns the record count; a failure returns before step 3.
 3. The same window reaches the reconciler (`with_block_range`), so the report's
