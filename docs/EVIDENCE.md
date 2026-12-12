@@ -1251,13 +1251,78 @@ $ recon serve --watch --config recon.coverage-nogap.toml
 ```
 
 What it proves: two consecutive trailing windows are compared, the hole is reported as block heights
-that `recon audit --from … --to …` can take verbatim, the gauge returns to `0` as soon as a pass
+that `recon audit --from-gap <report>` takes verbatim, the gauge returns to `0` as soon as a pass
 touches its predecessor, and a configuration that tiles stays silent.
 
 What it does **not** prove: that a real chain moves like this mock. The jump is synthetic; a real gap
 needs a slow pass, a restart or a tip that jumped, and `doctor` already refuses the configuration
-pairs that guarantee one. Nothing here backfills — the gap is named, and closing it is a separate
-`recon audit` (or `capture` + `scan`) run. Anchored replays and explicit `--from-block/--to-block`
-audits are never compared, because named ranges do not promise to touch.
+pairs that guarantee one. Nothing in this run backfills — the gap is named here, and the next section
+closes one. Anchored replays and explicit `--from-block/--to-block` audits are never compared, because
+named ranges do not promise to touch.
+
+## Closing the hole a report named (2026-12-12)
+
+The section above ends with a range an operator can read but not act on without retyping it. This one
+hands the report itself to `audit --from-gap`, so the number that was measured is the number that gets
+audited. Same mock (`docs/evidence/2026-12-12-gap-backfill/mock_rpc.py`, `1000 + 60 × reads`), same
+ten-block lookback, tick 2 s:
+
+```text
+$ recon serve --watch --config recon.gap-backfill.toml    # lookback 10, refresh 2s, bind 18085
+2026-12-12T00:21:30.250659Z  WARN kite_x402_recon::server: two passes did not touch; these blocks were never audited uncovered_from=1361 uncovered_to=1409 uncovered_blocks=49
+```
+
+`GET /api/v1/reconcile` was saved as `report-with-gap.json`; the members that matter:
+
+```json
+{ "chain_tip": 1420, "run_id": "r7",
+  "search": { "from_block": 1410, "to_block": 1420, "lookback_blocks": 10, "block_seconds": null },
+  "coverage": { "previous_from_block": 1350, "previous_to_block": 1360,
+                "uncovered_from": 1361, "uncovered_to": 1409, "uncovered_blocks": 49 },
+  "fingerprint": "sha256:b3d698b9b168029b9546e5d28d8f6682b1d80584503b94bc1448362155e1b0cc" }
+```
+
+The node was restarted with a higher tip (`python mock_rpc.py 12`), because a range has to sit below
+the head to be readable, and then:
+
+```text
+$ recon audit --from-gap report-with-gap.json --ledger backfill.jsonl --format json --out backfill-report.json
+2026-12-12T00:22:01.001383Z  INFO recon: auditing the blocks that report says no pass touched uncovered_from=1361 uncovered_to=1409 uncovered_blocks=49
+mode=live chain_id=2368 blocks=1361..1409 receiver=0x2222…2222 records=0 out=…\backfill.jsonl
+2026-12-12T00:22:01.127271Z  INFO recon: ledger captured records=0 queries=1 splits=0 from_block=1361 to_block=1409 start_block=1361
+```
+
+the resulting report names the range it judged, and nothing else:
+
+```json
+{ "search": { "from_block": 1361, "to_block": 1409, "lookback_blocks": 48, "block_seconds": null },
+  "chain_tip": 1840,
+  "summary": { "total": 0 }, "fingerprint": "sha256:bdc2f2d1…8adf1ea5" }
+```
+
+Two controls, same config, same node:
+
+```text
+$ recon audit --from-gap report-without-gap.json --ledger would-be-ledger.jsonl
+gap=none report=…\report-without-gap.json        # exit 0, ledger written: no
+
+$ recon audit --from-gap report-edited.json --ledger edited-ledger.jsonl
+ERROR recon: …\report-edited.json no longer matches its fingerprint; refusing to backfill a range that may have been edited
+       claimed=sha256:b3d698b9…5e1b0cc recomputed=sha256:be9c756c…f3cf89834df   # exit 1, ledger written: no
+```
+
+What it proves: the pair a backfill needs is read out of the report after its digest verifies, so the
+retyping step `audit` was built to remove is gone from the path; a report with no hole answers
+`gap=none` and touches neither the chain nor the disk; a report edited after its digest is refused
+before an RPC call, with both digests printed; and the backfill's own report names the range it read
+(`1361..1409`, `block_seconds` null), the same rule an explicit `--from-block/--to-block` follows.
+
+What it does **not** prove: that the range was worth reading — the mock answers `eth_getLogs` empty, so
+`total=0` says the protocol worked, not that the chain holds nothing there; that the report's gap is
+all the gaps — `coverage` is one pass pair wide, and a loop that skipped four times leaves four holes
+in four reports while only the last survives in a served one; that the hole is closed on the server —
+the backfill writes a ledger and a report for those blocks, and the live loop would report the same
+hole again unless its configuration changed; or anything about a report rewritten together with its
+digest, since the fingerprint detects a changed body, it does not sign one.
 
 

@@ -7,6 +7,17 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `audit` can take its range from a served report (`--from-gap <report>`) and audit exactly the blocks
+  `serve --watch` said no pass touched, so closing a hole no longer means copying
+  `uncovered_from`/`uncovered_to` out of JSON by hand. The pair is read only after the report's
+  `fingerprint` verifies; a report without a gap answers `gap=none`, reads no blocks and writes no
+  ledger (`0`), and a report edited after its digest is refused (`1`) before any RPC call. A
+  missing file is `74`; a report that is not an object with a readable `coverage` is `66`. The
+  reader is one pure function returning a code rather than an `ExitCode`, so it is testable: five
+  unit tests (no `coverage` in two shapes, a good gap, three malformed coverages, a stale digest,
+  a missing file, non-JSON, a top-level array) and three CLI tests against a mock node that skips
+  sixty blocks a read (backfill, `gap=none`, stale digest). Raw output:
+  [`docs/evidence/2026-12-12-gap-backfill/`](docs/evidence/2026-12-12-gap-backfill/).
 - `serve` reports the blocks a watch loop skipped between two passes (`coverage` in the report,
   `recon_uncovered_blocks` in `/metrics`, one `warn` per gap). `doctor`'s `window.coverage` predicts
   a hole from `window_minutes` and `refresh_seconds`; this is the measured one. Every scheduled pass
@@ -46,9 +57,9 @@ All notable changes to this project are documented here. Format follows
   captured range, with the lower end clamped to block 1 (the rule `scan --from-block` enforces)
   when the configured lookback is wider than the tip; `--fail-on` and `--strict` decide the exit
   code exactly as they do for `scan`, and `--out` writes the report only, keeping the capture
-  summary in the log. Covered by `tests/cli_audit.rs` (5 cases): default and explicit windows,
-  the two refusal codes with an empty stdout, the gate deciding `2` on pending records, and the
-  written report carrying the printed fingerprint.
+  summary in the log. Covered by `tests/cli_audit.rs` (5 cases when it landed, 8 today): default and
+  explicit windows, the two refusal codes with an empty stdout, the gate deciding `2` on pending
+  records, and the written report carrying the printed fingerprint.
 - Explicit audit range: `scan --from-block <n> --to-block <n>` judges exactly those blocks instead of
   the trailing window. This is the pair for `capture --from-block … --to-block …`: before it, a ledger
   captured over a short window was audited over `search_lookback_blocks`, and the transfers outside

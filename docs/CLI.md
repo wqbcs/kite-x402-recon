@@ -230,10 +230,13 @@ neither; the report then carries `coverage`:
 
 the log warns `two passes did not touch; these blocks were never audited`, and `/metrics`
 sets `recon_uncovered_blocks` to `uncovered_blocks` (back to `0` once a pass touches its
-predecessor). Close the hole with
-`recon audit --from <uncovered_from> --to <uncovered_to> --ledger <file>`. A report without a gap
-omits `coverage` entirely, and an anchored replay (`?at_block=`) or an explicit
-`--from-block/--to-block` audit never reports one: named ranges do not promise to touch.
+predecessor). Close the hole without retyping either number:
+`recon audit --from-gap report.json --ledger <file>` reads `uncovered_from`/`uncovered_to` out of the
+report that raised it. A report without a gap omits `coverage` entirely, and `--from-gap` answers
+`gap=none` with exit `0`, reading no blocks and writing no ledger; a report whose body no longer
+matches its `fingerprint` is refused (`1`) before any RPC call. An anchored replay (`?at_block=`) or
+an explicit `--from-block/--to-block` audit never reports a gap: named ranges do not promise to
+touch.
 
 `RECON_RATE_LIMIT_PER_MINUTE=<n>` (or `server.rate_limit_per_minute`) budgets `/api/v1/*` per client
 address: `429` with `Retry-After` once spent, `RateLimit-Limit/-Remaining/-Reset` on every metered
@@ -333,6 +336,7 @@ range is resolved once, and the ledger written from it is the ledger judged.
 | `--from-block <n>` | `to_block - search_lookback_blocks` | First block, inclusive. |
 | `--to-block <n>` | current tip | Last block, inclusive. |
 | `--window-minutes <n>` | off | Derive `from_block` from the chain's measured block time. Conflicts with `--from-block`. |
+| `--from-gap <file>` | – | Take the range from a served report's `coverage.uncovered_from`/`uncovered_to` instead of a flag. Conflicts with `--from-block`, `--to-block` and `--window-minutes`. `gap=none` (a report without `coverage`) exits `0` and reads nothing; a report edited after its `fingerprint` exits `1`. |
 | `--receiver <addr>` | `reconcile.receiver` | Capture, and audit, only transfers paid to this address. |
 | `--chunk-limit <n>` | `reconcile.max_records` | Transfers per `eth_getLogs` page; must be `>= 2`. |
 | `--resume` | off | Continue the capture described by `<ledger>.checkpoint.json`. |
@@ -363,6 +367,12 @@ recon --config recon.toml audit --window-minutes 1440 --ledger ledger-24h.jsonl 
   looks whole.
 - Exit codes are the union of `capture`'s (`78`/`69`/`70`/`73`/`66`) and the report gate's
   (`0`/`1`/`2`). A capture failure wins; `--fail-on` and `--strict` decide the rest.
+- `--from-gap` is the gap's reader, not its writer: it names the blocks the report says no pass
+  touched and audits exactly those, so the operator never copies two numbers out of JSON. Three
+  refusals come before any RPC call — `74` when the report cannot be read, `66` when it is not an
+  object with a readable `coverage`, `1` when it carries a `fingerprint` its body no longer matches.
+  A report written before fingerprints existed (no `fingerprint` key) is read as-is, the same rule
+  `verify` applies.
 
 ## `recon doctor`
 

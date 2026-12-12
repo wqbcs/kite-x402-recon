@@ -38,7 +38,8 @@
 ```
 src/
   main.rs        CLI (clap): probe / doctor / verify / inspect / scan / capture / audit / serve,
-                 logging to stderr
+                 logging to stderr; `gap_window` (the reader behind `audit --from-gap`) and its
+                 unit tests live here because the resolve step is CLI-shaped, not a library rule
   lib.rs         module wiring + config → (chain, ledger, reconciler) builders
   model.rs       domain types + parsing helpers
   error.rs       ReconError taxonomy (no panics on untrusted input)
@@ -73,7 +74,8 @@ fixtures/
 tests/
   cli_scan.rs       black-box CLI runs against fixtures (JSON, strict exit codes)
   cli_capture.rs    black-box capture → scan round trip
-  cli_audit.rs      black-box audit: capture and judge the same window, refusals before a report
+  cli_audit.rs      black-box audit: capture and judge the same window, refusals before a report,
+                    `--from-gap` backfilling a report's hole and `gap=none` reading nothing
   cli_doctor.rs     black-box doctor: healthy = 0, warning = 1, broken ledger = 2
   cli_verify.rs     black-box verify: unchanged = 0, edited = 1, no digest = 66, absent = 74
   http_api.rs       router tests: health, auth, report shape
@@ -95,7 +97,10 @@ docs/
 ### `audit`
 
 1. `capture_window` resolves the range once — an explicit pair, `--window-minutes` measured on this
-   chain, or the configured lookback — and refuses a half or inverted range before any RPC.
+   chain, `--from-gap` read out of a served report, or the configured lookback — and refuses a half
+   or inverted range before any RPC. `--from-gap` is resolved first: `gap_window` (`main.rs`) reads
+   the report, verifies its `fingerprint`, and returns `Ok(None)` when the report names no hole, in
+   which case the command prints `gap=none`, reads no blocks and writes no ledger.
 2. `capture_ledger_records` reads that window into `--ledger` (pages, checkpoints, `66` when one
    block alone fills a page) and returns the record count; a failure returns before step 3.
 3. The same window reaches the reconciler (`with_block_range`), so the report's

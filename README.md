@@ -35,7 +35,7 @@ re-submitting settlements, no writing to a chain.
 | `recon scan` | Reconcile one ledger batch against the chain window; render `text`, `json`, `markdown` or `csv`. `--from-block`/`--to-block` name the audited blocks explicitly, which is how a `capture` window is audited one-to-one. |
 | `recon inspect` | Judge one settlement — or a queue of them — by transaction hash, without a window pass (`text`, `json`, `markdown`). |
 | `recon capture` | Rebuild a ledger file from the token transfers a block range contains (recovery path). |
-| `recon audit` | Capture a block range and judge that ledger against exactly those blocks, in one command (`--ledger` is written and then read): the report cannot name a different window than the one that was captured. |
+| `recon audit` | Capture a block range and judge that ledger against exactly those blocks, in one command (`--ledger` is written and then read): the report cannot name a different window than the one that was captured. `--from-gap <report>` takes the range from a `serve --watch` report's `coverage`, so the hole it named gets closed without a number being retyped. |
 | `recon verify` | Recompute a report's fingerprint from the file alone and compare it with the one it carries: `0` unchanged, `1` edited, `66` no usable digest. Reads no config and no chain. |
 | `recon serve` | Expose the same report over a small read-only HTTP API (`/healthz`, `/api/v1/reconcile`). |
 
@@ -231,6 +231,21 @@ recon --config recon.example.toml audit \
 `audit` resolves the range once and hands the same window to the capture and the judge; a capture
 that cannot be proven complete (`66`/`69`/`70`/`73`/`78`) returns before any report is printed.
 
+If the range came from a watch loop rather than from you, do not retype it:
+
+```bash
+recon --config recon.example.toml audit --from-gap report-with-gap.json --ledger backfill.jsonl
+# INFO auditing the blocks that report says no pass touched uncovered_from=1361 uncovered_to=1409
+# mode=live blocks=1361..1409 records=0 out=backfill.jsonl
+# gap=none report=…/report.json          (when the report names no hole: exit 0, no ledger)
+```
+
+`--from-gap` reads `coverage.uncovered_from`/`uncovered_to` out of a `serve --watch` report and
+audits exactly those blocks. It refuses (`1`) a report whose body no longer matches its
+`fingerprint` before spending an RPC call, and a report with no gap ends at `gap=none` without
+touching the chain. Raw output:
+[`docs/evidence/2026-12-12-gap-backfill/`](docs/evidence/2026-12-12-gap-backfill/).
+
 Two things to know:
 
 - **A window is read in pages and proven complete, not assumed to fit.** `eth_getLogs` has no
@@ -320,10 +335,14 @@ Behaviour worth knowing before you turn it on:
   `coverage` — `previous_from_block`, `previous_to_block`, `uncovered_from`, `uncovered_to`,
   `uncovered_blocks` — `/metrics` sets `recon_uncovered_blocks` to the hole's size, and the log says
   `two passes did not touch; these blocks were never audited`. A restart, a pass slower than the tick
-  or a tip that jumped all leave the same trace; `recon audit --from <uncovered_from> --to <uncovered_to>`
-  closes it. A pass that touches its predecessor leaves `coverage` out entirely and the gauge at `0`.
+  or a tip that jumped all leave the same trace; `recon audit --from-gap <report>` reads the two
+  numbers back out of the report and audits exactly those blocks, so closing a hole never means
+  copying numbers by hand. A pass that touches its predecessor leaves `coverage` out entirely and the
+  gauge at `0`; `--from-gap` then answers `gap=none`, reads no blocks and writes no ledger.
   `doctor`'s `window.coverage` predicts the same failure from configuration; this one reports what
-  happened. Raw output: [`docs/evidence/2026-12-11-coverage-gap/`](docs/evidence/2026-12-11-coverage-gap/).
+  happened. Raw output: [`docs/evidence/2026-12-11-coverage-gap/`](docs/evidence/2026-12-11-coverage-gap/)
+  and the backfill that consumes it:
+  [`docs/evidence/2026-12-12-gap-backfill/`](docs/evidence/2026-12-12-gap-backfill/).
 
 The end-to-end check is in [`docs/EVIDENCE.md`](docs/EVIDENCE.md) §4: a served instance with no polls
 detects a hand-edited ledger on the next tick and POSTs the flip.
