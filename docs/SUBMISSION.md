@@ -125,7 +125,7 @@ Evidence supplied for registration review:
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
 | Format | `cargo fmt --all --check` | clean |
 | Docs | `cargo doc --no-deps` | no warnings |
-| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `ec63590` (`audit --from-gap` and its docs; 221-test count): <https://github.com/wqbcs/kite-x402-recon/actions/runs/48905854491> — `48782874861` covered `bad748c` (measured watch coverage gap, 213 tests), `48691529313` covered `a36dfa7` (`window.coverage`, 204 tests), and `48689522321` covered `8e9dff7` (`recon audit`, 203 tests) |
+| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `fd77df2` (`capture` refuses a range above the tip, its docs and evidence; 224-test count): <https://github.com/wqbcs/kite-x402-recon/actions/runs/48994898482> — `48994898482` also covers the code commit `63ea532`; earlier: `48906604047` `51e8838`, `48906497708` `7847c3b`, `48905854491` `ec63590` (221 tests), `48782874861` `bad748c` (213 tests) |
 
 ## 5. Runnable demonstration
 
