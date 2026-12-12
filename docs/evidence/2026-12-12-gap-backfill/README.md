@@ -101,3 +101,7 @@ ERROR recon: …\report-edited.json no longer matches its fingerprint; refusing 
 - Anything about a report an attacker rewrote together with its digest. The fingerprint is a
   tamper detector, not a signature; `report-edited.json` moves one end and keeps the old digest
   precisely because that is the case it is meant to catch.
+- That a backfill is always runnable where the hole is. A range above the node's head reads empty —
+  which is why step 3 restarted the node rather than auditing `1361..1409` against a tip of `1060`.
+  `capture` has always trusted an operator-supplied `--to-block`, and this slice inherits that
+  boundary instead of adding a check only `--from-gap` would get.

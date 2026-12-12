@@ -1322,7 +1322,10 @@ What it does **not** prove: that the range was worth reading — the mock answer
 all the gaps — `coverage` is one pass pair wide, and a loop that skipped four times leaves four holes
 in four reports while only the last survives in a served one; that the hole is closed on the server —
 the backfill writes a ledger and a report for those blocks, and the live loop would report the same
-hole again unless its configuration changed; or anything about a report rewritten together with its
-digest, since the fingerprint detects a changed body, it does not sign one.
+hole again unless its configuration changed; that a backfill is always runnable where it is needed —
+a range above the node's head reads empty, which is why this run raised the mock's tip past `1409`
+first, and `capture`'s long-standing habit of trusting an operator-supplied `--to-block` is a
+boundary this slice inherits rather than fixes; or anything about a report rewritten together with
+its digest, since the fingerprint detects a changed body, it does not sign one.
 
 
