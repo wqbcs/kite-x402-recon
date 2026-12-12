@@ -496,3 +496,35 @@ fn capture_rejects_a_inverted_block_range() {
         "no file on failure"
     );
 }
+#[test]
+fn capture_refuses_a_range_above_the_tip() {
+    // The mock tip is 1000. A capture that ends at 2000 would read empty from a
+    // real node and call that a complete ledger, so the range is refused before
+    // any `eth_getLogs` call.
+    let path = std::env::temp_dir().join("recon-cli-capture-above-tip.jsonl");
+    let _ = std::fs::remove_file(&path);
+    let path_arg = path.to_string_lossy().to_string();
+
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--from-block",
+        "1900",
+        "--to-block",
+        "2000",
+        "--out",
+        &path_arg,
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(78),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).is_empty(),
+        "a refused capture must not print a summary"
+    );
+    assert!(!path.exists(), "a refused capture must not write a ledger");
+}

@@ -862,6 +862,18 @@ async fn capture_window(
         }
     };
     let to_block = to_block.unwrap_or(tip);
+    // A range that ends above the head reads empty: `eth_getLogs` answers no
+    // logs for blocks that do not exist yet, so a capture over it would produce
+    // a ledger that looks complete and proves nothing. Wait for the tip to reach
+    // the range instead — `scan --to-block` has refused this case since P3-2.
+    if to_block > tip {
+        tracing::error!(
+            to_block,
+            tip,
+            "to_block is above the chain tip: a range above the head reads empty, so it cannot be proven complete"
+        );
+        return Err(ExitCode::from(78));
+    }
     let lookback = config.reconcile.search_lookback_blocks.max(1);
     let mut note = String::new();
     let from_block = match (from_block, window_minutes) {

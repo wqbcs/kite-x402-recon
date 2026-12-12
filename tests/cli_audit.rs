@@ -317,3 +317,76 @@ fn a_report_edited_after_its_digest_is_refused() {
 
     std::fs::remove_file(&gap).ok();
 }
+
+#[test]
+fn an_explicit_range_above_the_tip_is_refused() {
+    let ledger = ledger_path("above-tip");
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "audit",
+        "--from-block",
+        "1900",
+        "--to-block",
+        "2000",
+        "--ledger",
+        &ledger,
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(78),
+        "a range above the fixture tip (1000) cannot be proven complete; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).is_empty(),
+        "a refused audit must not print a report"
+    );
+    assert!(
+        !Path::new(&ledger).exists(),
+        "a refused audit must not write a ledger"
+    );
+}
+
+#[test]
+fn a_gap_above_the_tip_is_refused() {
+    // The report is readable and its pair is sane, but the range ends above the
+    // fixture tip: the gap is real, the blocks are not readable yet.
+    let gap = gap_path("above-tip");
+    let body = serde_json::json!({
+        "coverage": {"uncovered_from": 1500, "uncovered_to": 1800},
+    });
+    if let Err(e) = std::fs::write(&gap, body.to_string()) {
+        panic!("cannot write the gap report: {e}");
+    }
+    let ledger = ledger_path("gap-above-tip");
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "audit",
+        "--from-gap",
+        &gap,
+        "--ledger",
+        &ledger,
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(78),
+        "a gap above the tip must wait for the chain, not read empty; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).is_empty(),
+        "a refused backfill must not print a report"
+    );
+    assert!(
+        !Path::new(&ledger).exists(),
+        "a refused backfill must not write a ledger"
+    );
+
+    std::fs::remove_file(&gap).ok();
+}

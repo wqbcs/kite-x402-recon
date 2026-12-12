@@ -1,0 +1,5 @@
+$ ./recon --config recon.example.toml audit --from-gap D:\xinjian\PR\kite-rs\kite-x402-recon\docs\evidence\2026-12-13-above-tip\gap-above-tip.json --ledger gap-above-tip.jsonl
+exit=78 stdout_bytes=0 ledger_written=False
+[2m2026-12-12T15:57:05.527095Z[0m [32m INFO[0m [2mrecon[0m[2m:[0m configuration loaded [3mmode[0m[2m=[0m"mock" [3mchain_id[0m[2m=[0m2368 [3mledger[0m[2m=[0mfile
+[2m2026-12-12T15:57:05.529338Z[0m [32m INFO[0m [2mrecon[0m[2m:[0m auditing the blocks that report says no pass touched [3mreport[0m[2m=[0mD:\xinjian\PR\kite-rs\kite-x402-recon\docs\evidence\2026-12-13-above-tip\gap-above-tip.json [3muncovered_from[0m[2m=[0m1361 [3muncovered_to[0m[2m=[0m1409 [3muncovered_blocks[0m[2m=[0m49
+[2m2026-12-12T15:57:05.529986Z[0m [31mERROR[0m [2mrecon[0m[2m:[0m to_block is above the chain tip: a range above the head reads empty, so it cannot be proven complete [3mto_block[0m[2m=[0m1409 [3mtip[0m[2m=[0m1000
