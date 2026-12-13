@@ -1,0 +1,6 @@
+# scan --config recon.example.toml --format json   (default window: 700..=1000)
+# exit=66  stdout=0 bytes  report written=no
+#
+2026-12-13T07:58:37.949802Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-13T07:58:37.950682Z  INFO recon: the ledger states the window it proved complete path=C:\Users\gwc\AppData\Local\Temp\recon-window-evidence\captured.jsonl.window.json from_block=900 to_block=1000 records=4
+2026-12-13T07:58:37.950958Z ERROR recon: reconciliation failed: the ledger is only proven for blocks 900..=1000, but the report would search 700..=1000; the blocks outside the proven window were never captured, so a clean verdict there would be a guess — capture the missing blocks, or pass --from-block/--to-block inside the proven window exit_code=66

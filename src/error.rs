@@ -36,6 +36,20 @@ pub enum ReconError {
     #[error("http: {0}")]
     Http(#[from] reqwest::Error),
 
+    /// The ledger cannot prove the window the report would name.
+    #[error(
+        "the ledger is only proven for blocks {ledger_from}..={ledger_to}, but the report would \
+         search {search_from}..={search_to}; the blocks outside the proven window were never \
+         captured, so a clean verdict there would be a guess — capture the missing blocks, or \
+         pass --from-block/--to-block inside the proven window"
+    )]
+    WindowNotProven {
+        search_from: u64,
+        search_to: u64,
+        ledger_from: u64,
+        ledger_to: u64,
+    },
+
     /// TOML parsing failed.
     #[error("toml: {0}")]
     Toml(#[from] toml::de::Error),

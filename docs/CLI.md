@@ -288,6 +288,18 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   `unknown` with a reason naming both sides rather than judging them against the wrong network;
   their transfers correspondingly show up as `orphans`. `tests/cli_capture.rs` pins that refusal.
 - The written file is exactly `ledger.kind = "file"` input, so `scan` accepts it unchanged.
+- **A captured ledger states the window it proves.** Beside the ledger, `capture` writes
+  `<out>.window.json`: `version`, `chain_id`, `token`, `receiver`, `from_block`, `to_block` and the
+  number of records written. The JSONL alone cannot say this — a record names the block it landed in,
+  not which blocks were read — so "no transfer here" and "never captured here" are the same file
+  once it leaves the machine that wrote it. `scan` reads the sidecar before resolving any range: a
+  search window it does not cover exits `66` with an empty stdout and a message naming both windows
+  (`only proven for blocks 900..=1000, but the report would search 700..=1000`). A search *inside*
+  the window is judged normally, so the refusal carries its own fix. A sidecar for another
+  chain/token/receiver, one with an unknown `version`, or a ledger holding fewer records than it
+  declares is refused the same way. A ledger with no sidecar — a gateway file, or one written before
+  this — is judged exactly as before. A fresh capture removes a stale sidecar first, so a narrower
+  ledger cannot inherit an older, wider claim.
 - **A window is read in pages, not assumed to fit one.** `eth_getLogs` has no cursor: a node that
   returns `limit` logs for a range leaves the caller unable to tell "that is all" from "that is the
   cap". So any query that comes back with `--chunk-limit` transfers is split in half and re-read,
@@ -460,7 +472,7 @@ are part of the document.
 | 0 | Clean: no class selected through `--fail-on` is present (pending is allowed unless asked for). |
 | 1 | At least one selected finding class is present: `differences` (`mismatched`/`failed`), `orphans` or `unknown`; for `doctor`, warnings only (advisory, nothing failed). |
 | 2 | `pending` is selected (`--strict` or `--fail-on pending`) and at least one record is still pending; for `inspect`, one of the asked records is `pending` or `unknown`; for `doctor`, at least one check failed. |
-| 66 | `inspect`: the ledger does not carry one of the asked transactions (no input); `capture`: one block alone filled the query page, so the range cannot be proven complete; `verify`: the file carries no usable fingerprint, so nothing can be proven about it. |
+| 66 | `inspect`: the ledger does not carry one of the asked transactions (no input); `capture`: one block alone filled the query page, so the range cannot be proven complete; `scan`: the ledger's window does not cover the requested blocks, or the sidecar/ledger pair cannot be trusted, so nothing may be judged; `verify`: the file carries no usable fingerprint, so nothing can be proven about it. |
 | 69 | Chain/RPC failure. |
 | 70 | Internal failure (serialisation, server crash). |
 | 71 | Cannot bind the API address. |

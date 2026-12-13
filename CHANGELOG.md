@@ -7,6 +7,20 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `capture` writes `<out>.window.json` beside the ledger, and `scan` refuses a search window that
+  ledger cannot prove. A JSONL file says where its records landed, not which blocks were read, so
+  "no transfer in this block" and "nobody captured this block" are the same file once it leaves the
+  machine that wrote it: a default `scan` over a `capture --from-block 900 --to-block 1000` ledger
+  printed `search 700..1000` and reported the 200 unwatched blocks as clean. The sidecar now records
+  `version`, `chain_id`, `token`, `receiver`, `from_block`, `to_block` and `records`; `scan` checks
+  it before resolving any range, exits `66` with a message naming both windows, and renders nothing.
+  A search inside the proven window is judged normally, so the error carries its own fix. A sidecar
+  from another receiver, an older `version`, and a ledger holding fewer records than the sidecar
+  declares are refused the same way; a ledger with no sidecar (gateway, or pre-feature file) keeps
+  the previous behaviour. `capture` also removes a stale sidecar before starting over, so a narrower
+  ledger cannot inherit a wider claim. Three CLI tests (wider window refused with empty stdout,
+  in-window judged, foreign/stale/short window refused). Raw output:
+  [`docs/evidence/2026-12-13-ledger-window/`](docs/evidence/2026-12-13-ledger-window/).
 - `capture` and `audit` refuse a range whose `--to-block` is above the chain tip (`78`, before any
   `eth_getLogs` call). A range above the head reads empty on a real node, and an empty read is
   indistinguishable from "no transfers" — so a backfill or a capture could have turned a window that

@@ -1382,6 +1382,38 @@ Raw output: [`docs/evidence/2026-12-13-above-tip/`](evidence/2026-12-13-above-ti
 timestamped `2026-12-12T15:57Z`, i.e. `2026-12-13 00:57` JST, which is why they sit in a
 `2026-12-13` directory.
 
+## A ledger says which blocks it read (2026-12-13)
+
+`capture --from-block 900 --to-block 1000` against the mock node (`tip=1000`) writes four records.
+Scanning that ledger with no range resolves the aligned default window to `700..1000`, and every
+field of the report then describes 300 blocks when the file behind it proves 100. The 200 blocks
+nobody read appear nowhere — not in `records`, not in `summary`, not in the exit code — which is
+indistinguishable from "nothing happened there" and is the same failure the above-tip refusal fixes
+from the other side.
+
+The capture now leaves `<out>.window.json` beside the file: `version 1`, `chain_id 2368`,
+`from_block 900`, `to_block 1000`, `records 4`, plus token and receiver. `scan` reads it before it
+resolves anything:
+
+| Command (mock, `RECON_LEDGER_PATH` → the captured file) | Exit | stdout | Why |
+| --- | --- | --- | --- |
+| `scan --format json` | `66` | 0 bytes | would search `700..=1000`; proven only `900..=1000` |
+| `scan --from-block 900 --to-block 1000 --fail-on none` | `0` | report | asks what the ledger answers |
+| same, after the ledger is cut to 2 of its 4 records | `66` | 0 bytes | `declared=4 actual=2` |
+
+What it proves: a report cannot name a window the ledger beside it does not speak for, and a ledger
+edited after the capture is refused rather than judged over the shorter evidence it now holds. The
+code is `66` ("cannot prove"), not `1` ("differences") — no verdict was reached, so none may be
+printed.
+
+What it does **not** prove: that the capture read the chain correctly (`mock`); that a sidecar
+agreeing with its ledger is truthful, since it is the operator's own file; or anything about a
+gateway ledger, which has no sidecar and is therefore treated as making no claim — the previous
+behaviour, kept deliberately so files written before this feature still scan.
+
+Raw output: [`docs/evidence/2026-12-13-ledger-window/`](evidence/2026-12-13-ledger-window/). Logs
+are timestamped `2026-12-13T07:58Z`, i.e. `2026-12-13 15:58` CST.
+
 
 
 

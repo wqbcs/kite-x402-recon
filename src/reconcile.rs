@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use crate::chain::{ChainClient, Receipt, Transfer, TransferQuery};
-use crate::error::Result;
+use crate::error::{ReconError, Result};
 use crate::ledger::LedgerSource;
 use crate::model::{
     format_unix, OrphanTransfer, Outcome, ReconciledRecord, Report, SearchWindow, Summary,
@@ -45,6 +45,11 @@ pub struct Reconciler {
     /// Filled in when alignment ran, so the report can state the measurement it
     /// used instead of only the resulting range.
     measured_block_seconds: Option<u64>,
+    /// Blocks a captured ledger proves complete, read from the sidecar `capture`
+    /// writes beside it. A judge may not name a window wider than this: the
+    /// extra blocks were never read, and "nobody captured it" looks exactly
+    /// like "nothing happened there".
+    proven_window: Option<(u64, u64)>,
     /// Recent `(tip, seconds)` measurements, newest first. The average is a pure
     /// function of the tip, so a long-lived instance (the HTTP server) reuses it
     /// instead of issuing two block reads per request; several entries keep a
@@ -95,6 +100,7 @@ impl Reconciler {
             anchor_tip: None,
             block_range: None,
             measured_block_seconds: None,
+            proven_window: None,
             clock: Arc::new(Mutex::new(Vec::new())),
             mode: mode.into(),
         }
@@ -171,6 +177,21 @@ impl Reconciler {
     #[must_use]
     pub fn has_explicit_range(&self) -> bool {
         self.block_range.is_some()
+    }
+
+    /// Records that the ledger this pass reads was proven complete only over
+    /// `from..=to`.
+    ///
+    /// A capture reads a block range end to end and can say so; a plain JSONL
+    /// file cannot. Without this, `scan` with a wider window than the capture
+    /// would print `search 700..1000` over a ledger that only ever proved
+    /// `900..1000`, and the unwatched blocks would be missing from neither the
+    /// records nor the summary — they would simply not exist, which reads as
+    /// "nothing happened there". The window pass therefore refuses a search
+    /// window this ledger cannot speak for.
+    pub fn with_proven_window(mut self, from: u64, to: u64) -> Self {
+        self.proven_window = Some((from, to));
+        self
     }
 
     /// The block range this pass judges against, with `to` clamped to the tip.
@@ -285,6 +306,16 @@ impl Reconciler {
         // block must not borrow confirmations it did not have when that range
         // closed, and a transfer after it is not part of the question.
         let (from_block, to_block) = self.search_range(chain_tip);
+        if let Some((proven_from, proven_to)) = self.proven_window {
+            if from_block < proven_from || to_block > proven_to {
+                return Err(ReconError::WindowNotProven {
+                    search_from: from_block,
+                    search_to: to_block,
+                    ledger_from: proven_from,
+                    ledger_to: proven_to,
+                });
+            }
+        }
         let mut records = ledger.fetch().await?;
         records.truncate(self.max_records);
 

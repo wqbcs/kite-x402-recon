@@ -1,0 +1,6 @@
+# scan --config recon.example.toml --format json --from-block 900 --to-block 1000   (ledger cut to 2 of 4 records)
+# exit=66  stdout=0 bytes  report written=no
+#
+2026-12-13T07:58:38.081472Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-13T07:58:38.083167Z  INFO recon: the ledger states the window it proved complete path=C:\Users\gwc\AppData\Local\Temp\recon-window-evidence\truncated.jsonl.window.json from_block=900 to_block=1000 records=4
+2026-12-13T07:58:38.083409Z ERROR recon: the ledger holds fewer records than its window declares, so the capture did not finish into this file path=C:\Users\gwc\AppData\Local\Temp\recon-window-evidence\truncated.jsonl declared=4 actual=2

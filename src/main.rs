@@ -505,6 +505,64 @@ async fn scan(
         // single run, because an operator passing it means what it says.
         reconciler = reconciler.with_alignment(true);
     }
+    // A captured ledger carries the window it proved complete. Read it before
+    // any range resolution, so a wider search window is refused with the sidecar
+    // as evidence instead of being printed as if those blocks had been watched.
+    if config.ledger.kind == kite_x402_recon::config::LedgerKind::File {
+        let path = std::path::Path::new(&config.ledger.path);
+        match capture::read_window(path) {
+            Ok(Some(window)) => {
+                if !window.describes(
+                    config.chain.chain_id,
+                    &config.chain.token_address,
+                    &config.reconcile.receiver,
+                ) {
+                    tracing::error!(
+                        path = %capture::window_path(path).display(),
+                        chain_id = window.chain_id,
+                        from_block = window.from_block,
+                        to_block = window.to_block,
+                        "the ledger's window proves a different chain, token or receiver than this \
+                         configuration asks about"
+                    );
+                    return ExitCode::from(66);
+                }
+                tracing::info!(
+                    path = %capture::window_path(path).display(),
+                    from_block = window.from_block,
+                    to_block = window.to_block,
+                    records = window.records,
+                    "the ledger states the window it proved complete"
+                );
+                // The sidecar says how many records it wrote. A ledger shorter
+                // than that was cut or rewritten after the capture, so the
+                // window it still declares is wider than the evidence it carries.
+                match capture::count_records(path) {
+                    Ok(records) if records == window.records => {}
+                    Ok(records) => {
+                        tracing::error!(
+                            path = %path.display(),
+                            declared = window.records,
+                            actual = records,
+                            "the ledger holds fewer records than its window declares, so the \
+                             capture did not finish into this file"
+                        );
+                        return ExitCode::from(66);
+                    }
+                    Err(e) => {
+                        tracing::error!("cannot use the ledger's window: {e}");
+                        return ExitCode::from(66);
+                    }
+                }
+                reconciler = reconciler.with_proven_window(window.from_block, window.to_block);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!("cannot use the ledger's window: {e}");
+                return ExitCode::from(66);
+            }
+        }
+    }
     match window {
         WindowArg::BlockRange(from, to) => {
             if from < 1 || from > to {
@@ -577,8 +635,19 @@ async fn judge(
     let report = match result {
         Ok(report) => report,
         Err(e) => {
-            tracing::error!("reconciliation failed: {e}");
-            return ExitCode::from(69);
+            // A ledger that cannot speak for the window is not an RPC failure:
+            // the run was never provable from this evidence, so the exit code
+            // says "cannot prove" (66) rather than "chain hiccup" (69).
+            let code = if matches!(
+                e,
+                kite_x402_recon::error::ReconError::WindowNotProven { .. }
+            ) {
+                66
+            } else {
+                69
+            };
+            tracing::error!(exit_code = code, "reconciliation failed: {e}");
+            return ExitCode::from(code);
         }
     };
     let rendered = match format {
@@ -1008,6 +1077,20 @@ async fn capture_ledger_records(
                 return Err(ExitCode::from(73));
             }
         }
+        // The window describes the file this run is about to replace. Leaving it
+        // would let a narrower new ledger inherit an older, wider claim.
+        let stale_window = capture::window_path(out);
+        match std::fs::remove_file(&stale_window) {
+            Ok(()) => tracing::warn!(
+                path = %stale_window.display(),
+                "discarded the window of an earlier capture; the new ledger states its own"
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::error!("cannot clear {}: {e}", stale_window.display());
+                return Err(ExitCode::from(73));
+            }
+        }
         capture::CaptureCheckpoint::new(&plan, config.chain.chain_id)
     };
     let existing_ids = if resume {
@@ -1118,6 +1201,14 @@ async fn capture_ledger_records(
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => tracing::warn!("cannot remove {}: {e}", checkpoint_path.display()),
+    }
+    // State what this file can speak for, beside it. The ledger alone cannot:
+    // its records name where they landed, not which blocks were read, so a
+    // judge with a wider window would call the rest clean.
+    let proven = capture::LedgerWindow::new(&plan, config.chain.chain_id, checkpoint.records);
+    if let Err(e) = capture::write_window(out, &proven) {
+        tracing::error!("cannot write {}: {e}", capture::window_path(out).display());
+        return Err(ExitCode::from(73));
     }
     let line = format!(
         "mode={} chain_id={} blocks={from_block}..{to_block} {window_note}receiver={receiver} records={} out={}\n",

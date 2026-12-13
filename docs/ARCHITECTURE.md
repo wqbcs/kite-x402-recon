@@ -93,6 +93,11 @@ docs/
 3. `capture::ledger_from_transfers` maps each transfer to a `LedgerRecord` with the lowercased
    tx hash as id (`#2`, `#3` suffixes when one transaction emits several transfers).
 4. Write JSONL; nothing is signed, nothing is retried.
+5. Write `<out>.window.json` beside it — the `LedgerWindow` (version, chain, token, receiver, range,
+   record count) that states what the file can speak for — through a temp file and a rename, so a
+   reader never observes half a sidecar. A fresh capture removes an older sidecar first, otherwise a
+   narrower ledger would inherit a wider claim. The JSONL alone cannot carry this: its records name
+   where they landed, not which blocks were read.
 
 ### `audit`
 
@@ -115,7 +120,13 @@ docs/
 
 1. `Config::load` — TOML, env overrides, validation (receiver address, ranges, URL shapes).
 2. Build chain reader by mode. `live` → `RpcClient`; `mock` → `FixtureChain`.
-3. Build ledger source by kind; token resolved from the named env var, only then.
+3. Build ledger source by kind; token resolved from the named env var, only then. A file ledger
+   also brings the window beside it: `scan` reads `<path>.window.json` (a missing one is "no claim",
+   which keeps gateway and pre-feature ledgers working) and refuses `66` when it names another
+   chain/token/receiver, carries an unknown version, or the ledger holds fewer records than it
+   declares. The window then reaches the reconciler as `proven_window`, and `pass()` refuses a
+   resolved search range outside it — the extra blocks were never read, and "never read" is
+   indistinguishable from "nothing happened there" in every field of the report.
 4. `chain.tip()` once per run — every confirmation count is relative to this tip, except when an
    explicit `--from-block/--to-block` range is given: the range's `to_block` is then the audit's
    "now", so a historical range does not borrow burial it gained afterwards.

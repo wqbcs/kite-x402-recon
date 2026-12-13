@@ -384,6 +384,113 @@ pub fn to_jsonl(records: &[LedgerRecord]) -> Result<String> {
     Ok(out)
 }
 
+/// Serialised form of the window a captured ledger proves complete.
+pub const WINDOW_VERSION: u32 = 1;
+
+/// Path of the provenance file that belongs to a captured ledger.
+#[must_use]
+pub fn window_path(out: &std::path::Path) -> std::path::PathBuf {
+    let mut name = out
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".window.json");
+    out.with_file_name(name)
+}
+
+/// What a captured ledger can speak for: the blocks it read end to end, and the
+/// question it read them for.
+///
+/// The JSONL alone cannot say this. Its records name the blocks they landed in,
+/// but "no transfer in this block" and "nobody ever captured this block" produce
+/// the same file once the ledger leaves the machine that wrote it — so a report
+/// that names `700..1000` over a ledger only proved for `900..1000` would call
+/// the unwatched blocks clean without any evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LedgerWindow {
+    /// Format version, so an older sidecar is refused rather than misread.
+    pub version: u32,
+    pub chain_id: u64,
+    pub token: String,
+    pub receiver: String,
+    /// First block read end to end.
+    pub from_block: u64,
+    /// Last block read end to end.
+    pub to_block: u64,
+    /// Records the ledger holds, so a truncated file is noticed.
+    pub records: usize,
+}
+
+impl LedgerWindow {
+    /// The window `plan` was read over, once the run finished.
+    #[must_use]
+    pub fn new(plan: &CapturePlan, chain_id: u64, records: usize) -> Self {
+        Self {
+            version: WINDOW_VERSION,
+            chain_id,
+            token: plan.token.trim().to_ascii_lowercase(),
+            receiver: plan.receiver.trim().to_ascii_lowercase(),
+            from_block: plan.from_block,
+            to_block: plan.to_block,
+            records,
+        }
+    }
+
+    /// Whether this sidecar answers the same question as `chain_id`/`token`/`receiver`.
+    #[must_use]
+    pub fn describes(&self, chain_id: u64, token: &str, receiver: &str) -> bool {
+        self.chain_id == chain_id
+            && self.token.eq_ignore_ascii_case(token.trim())
+            && self.receiver.eq_ignore_ascii_case(receiver.trim())
+    }
+}
+
+/// Writes the provenance beside `out`, through a temporary file so a reader
+/// cannot observe half a sidecar.
+pub fn write_window(out: &std::path::Path, window: &LedgerWindow) -> Result<()> {
+    let path = window_path(out);
+    let mut temp = path.clone().into_os_string();
+    temp.push(".tmp");
+    let temp = std::path::PathBuf::from(temp);
+    std::fs::write(&temp, serde_json::to_vec_pretty(window)?)?;
+    std::fs::rename(&temp, &path)?;
+    Ok(())
+}
+
+/// Counts the records a JSONL ledger holds, so a window that declares how many
+/// it wrote can be checked against the file actually there.
+pub fn count_records(path: &std::path::Path) -> std::result::Result<usize, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(text.lines().filter(|line| !line.trim().is_empty()).count())
+}
+
+/// Reads the provenance beside `out`.
+///
+/// `Ok(None)` means the ledger has none — a ledger written before this sidecar
+/// existed, or one from a gateway rather than a capture. `Err` names why a
+/// sidecar that *is* there cannot be trusted, so a judge can refuse instead of
+/// assuming the wider window.
+pub fn read_window(out: &std::path::Path) -> std::result::Result<Option<LedgerWindow>, String> {
+    let path = window_path(out);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let window: LedgerWindow = serde_json::from_str(&text)
+        .map_err(|e| format!("{} is not a ledger window ({e})", path.display()))?;
+    if window.version != WINDOW_VERSION {
+        return Err(format!(
+            "{} was written by window version {}; this build reads version {}",
+            path.display(),
+            window.version,
+            WINDOW_VERSION
+        ));
+    }
+    Ok(Some(window))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{average_block_seconds, blocks_for_window, ledger_from_transfers, to_jsonl};

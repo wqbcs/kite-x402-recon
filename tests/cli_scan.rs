@@ -439,3 +439,202 @@ fn half_or_impossible_ranges_are_refused_before_any_rpc() {
     ]);
     assert_eq!(both.status.code(), Some(2), "clap rejects the combination");
 }
+
+fn run_env(args: &[&str], envs: &[(&str, &std::path::Path)]) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_recon"));
+    command.args(args).current_dir(env!("CARGO_MANIFEST_DIR"));
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    match command.output() {
+        Ok(output) => output,
+        Err(e) => panic!("cannot run recon: {e}"),
+    }
+}
+
+/// Captures `900..1000` in mock mode and returns the ledger path. The sidecar
+/// beside it is the only evidence of what that file proves.
+fn capture_window_900_1000(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("recon-cli-window-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok();
+    let ledger = dir.join("captured.jsonl");
+    let out = ledger.to_string_lossy().to_string();
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--from-block",
+        "900",
+        "--to-block",
+        "1000",
+        "--out",
+        &out,
+    ]);
+    assert!(
+        output.status.success(),
+        "capture 900..1000 must succeed for {tag}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    ledger
+}
+
+fn window_file(ledger: &std::path::Path) -> std::path::PathBuf {
+    let mut name = ledger
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".window.json");
+    ledger.with_file_name(name)
+}
+
+fn scan_over(ledger: &std::path::Path, extra: &[&str]) -> std::process::Output {
+    let mut args = vec!["--config", "recon.example.toml", "scan", "--format", "json"];
+    args.extend_from_slice(extra);
+    run_env(
+        &args,
+        &[
+            ("RECON_LEDGER_PATH", ledger),
+            ("RECON_ALIGN_WINDOW", std::path::Path::new("true")),
+        ],
+    )
+}
+
+#[test]
+fn a_wider_search_window_than_the_capture_proved_is_refused() {
+    // `capture --from-block 900 --to-block 1000` read exactly those blocks.
+    // The default scan window is 60 minutes at 12 s/block, which is 700..1000:
+    // 200 blocks it never read. Before the sidecar, scan printed
+    // `search 700..1000` over this ledger and the unwatched blocks were absent
+    // from the records, the summary and the exit code alike — which reads
+    // exactly like "nothing happened there".
+    let ledger = capture_window_900_1000("wider");
+    assert!(
+        window_file(&ledger).exists(),
+        "capture must leave its window beside the ledger"
+    );
+
+    let output = scan_over(&ledger, &[]);
+    assert_eq!(
+        output.status.code(),
+        Some(66),
+        "a window the ledger cannot prove is not a verdict"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "no report may be rendered for an unproven window"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("only proven for blocks 900..=1000"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("700..=1000"), "{stderr}");
+
+    if let Some(dir) = ledger.parent() {
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[test]
+fn a_search_inside_the_proven_window_is_judged() {
+    // The same ledger, asked the question it actually answers. This is the
+    // escape hatch the refusal names: pass a range inside the proven window.
+    let ledger = capture_window_900_1000("inside");
+    let output = scan_over(
+        &ledger,
+        &[
+            "--from-block",
+            "900",
+            "--to-block",
+            "1000",
+            "--fail-on",
+            "none",
+        ],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "an in-window search must be judged, not refused: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = json_of(&output);
+    assert_eq!(report["search"]["from_block"], 900);
+    assert_eq!(report["search"]["to_block"], 1000);
+    assert_eq!(report["summary"]["total"], 4);
+
+    if let Some(dir) = ledger.parent() {
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[test]
+fn a_foreign_edited_or_short_window_is_refused() {
+    // Every refusal here is about the sidecar alone: the search range stays
+    // inside the proven window, which the test above shows is judged.
+    let ledger = capture_window_900_1000("edited");
+    let window = window_file(&ledger);
+    let proven = std::fs::read_to_string(&window).unwrap_or_else(|e| panic!("{e}"));
+    let proven: serde_json::Value = serde_json::from_str(&proven).unwrap_or_else(|e| panic!("{e}"));
+
+    let inside = ["--from-block", "900", "--to-block", "1000"];
+    assert_eq!(scan_over(&ledger, &inside).status.code(), Some(0));
+
+    // The window answers a different question: the same blocks read for another
+    // receiver are not evidence about this configuration's receiver.
+    let mut foreign = proven.clone();
+    foreign["receiver"] = serde_json::json!("0x9999999999999999999999999999999999999999");
+    std::fs::write(
+        &window,
+        serde_json::to_vec_pretty(&foreign).unwrap_or_else(|e| panic!("{e}")),
+    )
+    .ok();
+    let output = scan_over(&ledger, &inside);
+    assert_eq!(output.status.code(), Some(66));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("different chain, token or receiver"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // An older sidecar is refused rather than half-read.
+    let mut stale = proven.clone();
+    stale["version"] = serde_json::json!(0);
+    std::fs::write(
+        &window,
+        serde_json::to_vec_pretty(&stale).unwrap_or_else(|e| panic!("{e}")),
+    )
+    .ok();
+    let output = scan_over(&ledger, &inside);
+    assert_eq!(output.status.code(), Some(66));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("written by window version 0"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // A ledger cut after the capture: the window still declares the blocks it
+    // read, but half the records that proved them are gone.
+    std::fs::write(
+        &window,
+        serde_json::to_vec_pretty(&proven).unwrap_or_else(|e| panic!("{e}")),
+    )
+    .ok();
+    let text = std::fs::read_to_string(&ledger).unwrap_or_else(|e| panic!("{e}"));
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .take(2)
+        .collect();
+    std::fs::write(&ledger, format!("{}\n", kept.join("\n"))).ok();
+    let output = scan_over(&ledger, &inside);
+    assert_eq!(output.status.code(), Some(66));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("fewer records than its window declares"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    if let Some(dir) = ledger.parent() {
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

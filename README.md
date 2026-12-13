@@ -259,6 +259,15 @@ Two things to know:
   `fsync`ed one at a time with `<out>.checkpoint.json` updated behind them, so a wide window costs
   bounded memory and `--resume` continues where the last stored block ended (kept ids included, so
   a transfer spanning two chunks cannot be counted twice).
+- **A captured ledger says which blocks it read.** `capture` writes `<out>.window.json` beside the
+  ledger (`version`, `chain_id`, `token`, `receiver`, `from_block`, `to_block`, `records`), and `scan`
+  reads it before resolving any window. A search window wider than the proven one exits `66` and
+  renders no report: the extra blocks were never captured, and "never captured" reads exactly like
+  "nothing happened there". The same ledger asked a range inside the window is judged normally, so
+  the refusal names its own fix. A ledger shorter than the record count it declares, a sidecar
+  written for another receiver, or an older `version` is refused the same way. A ledger with no
+  sidecar (a gateway ledger, or one written before this feature) keeps the previous behaviour. Raw
+  output: [`docs/evidence/2026-12-13-ledger-window/`](docs/evidence/2026-12-13-ledger-window/).
 - **The range can be derived from the audit window**: `capture --window-minutes 1440` samples the
   chain's actual block time (tip vs. up to 1000 blocks back) and rounds the block count up, so the
   range is never short. On Kite testnet that measured ~886 s/block on 2026-11-23 — a fixed
@@ -490,7 +499,7 @@ See [`docs/API.md`](docs/API.md) for the full contract.
 | 0 | No selected finding class (pending is allowed unless asked for). |
 | 1 | A selected finding class is present: `differences` (`mismatched`/`failed`, the default), `orphans`, `unknown` or `duplicates`. |
 | 2 | `pending` is selected (`--strict` or `--fail-on pending`) and something is still pending; for `inspect`, one of the asked records is `pending` or `unknown`. |
-| 66 | `inspect`: the ledger does not carry one of the asked transactions; `capture`: one block alone filled the page; `verify`: the file carries no usable fingerprint. |
+| 66 | `inspect`: the ledger does not carry one of the asked transactions; `capture`: one block alone filled the page; `scan`: the ledger's window does not cover the requested blocks, or cannot be trusted; `verify`: the file carries no usable fingerprint. |
 | 69/70/71/73/74/78 | Chain error / internal / bind / write / read-or-stdout / config (sysexits-style). |
 
 `scan --fail-on <classes>` chooses which findings turn red, so a CI job can gate on money
