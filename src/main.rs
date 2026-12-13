@@ -510,6 +510,21 @@ async fn scan(
     // as evidence instead of being printed as if those blocks had been watched.
     if config.ledger.kind == kite_x402_recon::config::LedgerKind::File {
         let path = std::path::Path::new(&config.ledger.path);
+        // A checkpoint beside the ledger is the capture's own statement that it
+        // stopped before the end of its range. The records there are a prefix,
+        // not a window: judging them would answer a question about blocks the
+        // capture never reached, and `--resume` (not `scan`) is what makes the
+        // prefix whole, so it is named in the error rather than guessed at.
+        let checkpoint = capture::checkpoint_path(path);
+        if checkpoint.exists() {
+            tracing::error!(
+                path = %path.display(),
+                checkpoint = %checkpoint.display(),
+                "the capture that wrote this ledger never finished; resume it with `capture \
+                 --resume --out …`, or capture the window again, before judging it"
+            );
+            return ExitCode::from(66);
+        }
         match capture::read_window(path) {
             Ok(Some(window)) => {
                 if !window.describes(

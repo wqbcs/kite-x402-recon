@@ -568,6 +568,96 @@ fn a_search_inside_the_proven_window_is_judged() {
 }
 
 #[test]
+fn an_unfinished_capture_is_not_judged() {
+    // A capture that cannot prove its window leaves the blocks it did read plus
+    // a checkpoint saying "more to come". Scanning that file would answer for
+    // blocks the capture never reached, and the prefix would look like a window.
+    let dir = std::env::temp_dir().join(format!("recon-cli-partial-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok();
+    let ledger = dir.join("partial.jsonl");
+    let out = ledger.to_string_lossy().to_string();
+    let stopped = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--from-block",
+        "900",
+        "--to-block",
+        "1000",
+        "--chunk-limit",
+        "2",
+        "--out",
+        &out,
+    ]);
+    assert_eq!(
+        stopped.status.code(),
+        Some(66),
+        "block 995 alone fills a two-record page"
+    );
+    assert!(
+        ledger.exists(),
+        "the blocks read before the stop stay on disk"
+    );
+    let checkpoint = dir.join("partial.jsonl.checkpoint.json");
+    assert!(
+        checkpoint.exists(),
+        "the stopped capture must leave its checkpoint"
+    );
+    assert!(
+        !window_file(&ledger).exists(),
+        "a prefix must not carry a window claim"
+    );
+
+    let judged = scan_over(&ledger, &["--from-block", "900", "--to-block", "1000"]);
+    assert_eq!(judged.status.code(), Some(66), "a prefix is not a window");
+    assert!(judged.stdout.is_empty(), "nothing may be rendered");
+    let stderr = String::from_utf8_lossy(&judged.stderr);
+    assert!(stderr.contains("never finished"), "{stderr}");
+    assert!(stderr.contains("--resume"), "{stderr}");
+
+    // Finishing the capture is what the message says it is: the same file, now
+    // with its window, is judged over the range it proves.
+    let finished = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--from-block",
+        "900",
+        "--to-block",
+        "1000",
+        "--chunk-limit",
+        "4",
+        "--resume",
+        "--out",
+        &out,
+    ]);
+    assert!(
+        finished.status.success(),
+        "resuming with a larger page must finish: {}",
+        String::from_utf8_lossy(&finished.stderr)
+    );
+    assert!(
+        !checkpoint.exists(),
+        "a finished capture drops its checkpoint"
+    );
+    assert!(window_file(&ledger).exists(), "and states its window");
+    let judged = scan_over(
+        &ledger,
+        &[
+            "--from-block",
+            "900",
+            "--to-block",
+            "1000",
+            "--fail-on",
+            "none",
+        ],
+    );
+    assert_eq!(judged.status.code(), Some(0));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_foreign_edited_or_short_window_is_refused() {
     // Every refusal here is about the sidecar alone: the search range stays
     // inside the proven window, which the test above shows is judged.

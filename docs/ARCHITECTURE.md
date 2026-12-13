@@ -124,9 +124,11 @@ docs/
    also brings the window beside it: `scan` reads `<path>.window.json` (a missing one is "no claim",
    which keeps gateway and pre-feature ledgers working) and refuses `66` when it names another
    chain/token/receiver, carries an unknown version, or the ledger holds fewer records than it
-   declares. The window then reaches the reconciler as `proven_window`, and `pass()` refuses a
-   resolved search range outside it — the extra blocks were never read, and "never read" is
-   indistinguishable from "nothing happened there" in every field of the report.
+   declares. A `<path>.checkpoint.json` beside the ledger is refused `66` as well — the capture's
+   own record that it stopped, so the file is a prefix and the resume is the only thing allowed to
+   turn it into a window. The window then reaches the reconciler as `proven_window`, and `pass()`
+   refuses a resolved search range outside it — the extra blocks were never read, and "never read"
+   is indistinguishable from "nothing happened there" in every field of the report.
 4. `chain.tip()` once per run — every confirmation count is relative to this tip, except when an
    explicit `--from-block/--to-block` range is given: the range's `to_block` is then the audit's
    "now", so a historical range does not borrow burial it gained afterwards.

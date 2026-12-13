@@ -1,0 +1,6 @@
+# capture --config recon.example.toml --from-block 900 --to-block 1000 --chunk-limit 4 --resume --out partial.jsonl
+# exit=0  records=4  checkpoint dropped  window written=yes
+#
+2026-12-13T12:49:17.351417Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+mode=mock chain_id=2368 blocks=900..1000 receiver=0x2222222222222222222222222222222222222222 records=4 out=C:\Users\gwc\AppData\Local\Temp\recon-unfinished-evidence\partial.jsonl
+2026-12-13T12:49:17.362015Z  INFO recon: ledger captured records=4 queries=1 splits=0 path=C:\Users\gwc\AppData\Local\Temp\recon-unfinished-evidence\partial.jsonl from_block=900 to_block=1000 start_block=995 receiver=0x2222222222222222222222222222222222222222

@@ -266,8 +266,11 @@ Two things to know:
   "nothing happened there". The same ledger asked a range inside the window is judged normally, so
   the refusal names its own fix. A ledger shorter than the record count it declares, a sidecar
   written for another receiver, or an older `version` is refused the same way. A ledger with no
-  sidecar (a gateway ledger, or one written before this feature) keeps the previous behaviour. Raw
-  output: [`docs/evidence/2026-12-13-ledger-window/`](docs/evidence/2026-12-13-ledger-window/).
+  sidecar (a gateway ledger, or one written before this feature) keeps the previous behaviour —
+  unless its capture stopped before the end: `<out>.checkpoint.json` beside the ledger is refused
+  (`66`, naming `--resume`), because a prefix of a window is not a window. Raw
+  output: [`docs/evidence/2026-12-13-ledger-window/`](docs/evidence/2026-12-13-ledger-window/) and
+  [`docs/evidence/2026-12-13-unfinished-capture/`](docs/evidence/2026-12-13-unfinished-capture/).
 - **The range can be derived from the audit window**: `capture --window-minutes 1440` samples the
   chain's actual block time (tip vs. up to 1000 blocks back) and rounds the block count up, so the
   range is never short. On Kite testnet that measured ~886 s/block on 2026-11-23 — a fixed

@@ -7,6 +7,15 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `scan` refuses a ledger whose capture never finished. A capture that stops (`66`, one block alone
+  filling its page) leaves the blocks it did read on disk plus `<out>.checkpoint.json` and writes no
+  `<out>.window.json` — so the sidecar rule below read the prefix as "no claim" and judged it over
+  the whole range: the exact state the window exists to catch, reachable through the resume path.
+  A checkpoint beside a file ledger is now `66` with empty stdout and a message naming
+  `capture --resume`, and the same file finished and re-scanned is judged normally (the CLI test
+  covers stop → refuse → resume → verdict, so the error's advice is itself tested). A ledger with
+  neither file keeps the permissive path. Raw output:
+  [`docs/evidence/2026-12-13-unfinished-capture/`](docs/evidence/2026-12-13-unfinished-capture/).
 - `capture` writes `<out>.window.json` beside the ledger, and `scan` refuses a search window that
   ledger cannot prove. A JSONL file says where its records landed, not which blocks were read, so
   "no transfer in this block" and "nobody captured this block" are the same file once it leaves the

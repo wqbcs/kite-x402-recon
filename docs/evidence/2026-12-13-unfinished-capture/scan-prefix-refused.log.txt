@@ -1,0 +1,5 @@
+# scan --config recon.example.toml --format json --from-block 900 --to-block 1000
+# exit=66  stdout=0 bytes  report written=no
+#
+2026-12-13T12:49:17.270754Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-13T12:49:17.271678Z ERROR recon: the capture that wrote this ledger never finished; resume it with `capture --resume --out …`, or capture the window again, before judging it path=C:\Users\gwc\AppData\Local\Temp\recon-unfinished-evidence\partial.jsonl checkpoint=C:\Users\gwc\AppData\Local\Temp\recon-unfinished-evidence\partial.jsonl.checkpoint.json

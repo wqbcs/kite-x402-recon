@@ -299,7 +299,10 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   chain/token/receiver, one with an unknown `version`, or a ledger holding fewer records than it
   declares is refused the same way. A ledger with no sidecar — a gateway file, or one written before
   this — is judged exactly as before. A fresh capture removes a stale sidecar first, so a narrower
-  ledger cannot inherit an older, wider claim.
+  ledger cannot inherit an older, wider claim. A capture that *stopped* before the end of its range
+  leaves its `<out>.checkpoint.json` and no window, and `scan` refuses that state too (`66`,
+  `stdout` empty, the message names `capture --resume`): a prefix of a window is not a window, and
+  the resume that would make it one is the only thing that may write the claim.
 - **A window is read in pages, not assumed to fit one.** `eth_getLogs` has no cursor: a node that
   returns `limit` logs for a range leaves the caller unable to tell "that is all" from "that is the
   cap". So any query that comes back with `--chunk-limit` transfers is split in half and re-read,

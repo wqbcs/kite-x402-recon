@@ -1414,6 +1414,34 @@ behaviour, kept deliberately so files written before this feature still scan.
 Raw output: [`docs/evidence/2026-12-13-ledger-window/`](evidence/2026-12-13-ledger-window/). Logs
 are timestamped `2026-12-13T07:58Z`, i.e. `2026-12-13 15:58` CST.
 
+## An unfinished capture is refused, not judged (2026-12-13)
+
+The window sidecar has one gap by construction: it is written when a capture *finishes*, so a
+capture that stops — `66`, a block alone filling its page — leaves records on disk, a checkpoint
+saying "more to come", and no sidecar at all. `scan` reads a missing sidecar as "no claim", which is
+what keeps gateway ledgers working; the same permissiveness therefore let the one state the sidecar
+exists to catch re-enter through the resume path: a prefix judged over the whole range.
+
+`scan` now refuses a file ledger with a checkpoint beside it, before any range resolution:
+
+| Step (mock, block 995 holds two transfers) | Exit | stdout | State on disk |
+| --- | --- | --- | --- |
+| `capture --chunk-limit 2 --out partial.jsonl` | `66` | summary + error | `partial.jsonl` (1 record), `partial.jsonl.checkpoint.json`, no window |
+| `scan --from-block 900 --to-block 1000` | `66` | 0 bytes | unchanged; the error names `capture --resume` |
+| `capture --chunk-limit 4 --resume --out partial.jsonl` | `0` | summary | checkpoint dropped, window written (`900..1000`, 4 records) |
+| `scan --from-block 900 --to-block 1000 --fail-on none` | `0` | report | `total 4` |
+
+What it proves: a prefix cannot be judged as a window, and the refusal's own instruction is what
+turns it into one — the fourth row is the advice being run, not a separate promise.
+
+What it does **not** prove: that a finished capture read the chain correctly (`mock`); that a
+checkpoint deleted by hand is detectable — absent checkpoint and absent window are exactly the files
+of a gateway ledger, so `scan` stays permissive there by design; or that the resumed read is
+fresh (it continues from the checkpointed block, the same as any resume).
+
+Raw output: [`docs/evidence/2026-12-13-unfinished-capture/`](evidence/2026-12-13-unfinished-capture/).
+Logs are timestamped `2026-12-13T12:49Z`, i.e. `2026-12-13 20:49` CST.
+
 
 
 
