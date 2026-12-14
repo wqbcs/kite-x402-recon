@@ -235,6 +235,7 @@ mod tests {
                 amount_atomic: "10000".into(),
             }],
             coverage: None,
+            proven_window: None,
         }
     }
 

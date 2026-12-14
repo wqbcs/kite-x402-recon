@@ -9,7 +9,8 @@ use crate::chain::{ChainClient, Receipt, Transfer, TransferQuery};
 use crate::error::{ReconError, Result};
 use crate::ledger::LedgerSource;
 use crate::model::{
-    format_unix, OrphanTransfer, Outcome, ReconciledRecord, Report, SearchWindow, Summary,
+    format_unix, OrphanTransfer, Outcome, ProvenWindow, ReconciledRecord, Report, SearchWindow,
+    Summary,
 };
 
 /// How far back to scan blocks when a record has no transaction hash.
@@ -49,7 +50,7 @@ pub struct Reconciler {
     /// writes beside it. A judge may not name a window wider than this: the
     /// extra blocks were never read, and "nobody captured it" looks exactly
     /// like "nothing happened there".
-    proven_window: Option<(u64, u64)>,
+    proven_window: Option<ProvenWindow>,
     /// Recent `(tip, seconds)` measurements, newest first. The average is a pure
     /// function of the tip, so a long-lived instance (the HTTP server) reuses it
     /// instead of issuing two block reads per request; several entries keep a
@@ -180,7 +181,7 @@ impl Reconciler {
     }
 
     /// Records that the ledger this pass reads was proven complete only over
-    /// `from..=to`.
+    /// `window`, and carries that window into the report.
     ///
     /// A capture reads a block range end to end and can say so; a plain JSONL
     /// file cannot. Without this, `scan` with a wider window than the capture
@@ -188,9 +189,10 @@ impl Reconciler {
     /// `900..1000`, and the unwatched blocks would be missing from neither the
     /// records nor the summary — they would simply not exist, which reads as
     /// "nothing happened there". The window pass therefore refuses a search
-    /// window this ledger cannot speak for.
-    pub fn with_proven_window(mut self, from: u64, to: u64) -> Self {
-        self.proven_window = Some((from, to));
+    /// window this ledger cannot speak for, and the report it does produce names
+    /// the window that allowed it.
+    pub fn with_proven_window(mut self, window: ProvenWindow) -> Self {
+        self.proven_window = Some(window);
         self
     }
 
@@ -306,13 +308,13 @@ impl Reconciler {
         // block must not borrow confirmations it did not have when that range
         // closed, and a transfer after it is not part of the question.
         let (from_block, to_block) = self.search_range(chain_tip);
-        if let Some((proven_from, proven_to)) = self.proven_window {
-            if from_block < proven_from || to_block > proven_to {
+        if let Some(proven) = &self.proven_window {
+            if from_block < proven.from_block || to_block > proven.to_block {
                 return Err(ReconError::WindowNotProven {
                     search_from: from_block,
                     search_to: to_block,
-                    ledger_from: proven_from,
-                    ledger_to: proven_to,
+                    ledger_from: proven.from_block,
+                    ledger_to: proven.to_block,
                 });
             }
         }
@@ -373,6 +375,10 @@ impl Reconciler {
             // A single pass cannot know what the pass before it covered; only
             // the watch loop, which holds both, fills this in.
             coverage: None,
+            // The sidecar `scan` read, so the saved report names what allowed
+            // the window it judged. `serve` and `audit` leave it empty: their
+            // reconcilers never read a sidecar.
+            proven_window: self.proven_window.clone(),
         })
     }
 

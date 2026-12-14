@@ -990,6 +990,7 @@ mod tests {
             records: Vec::new(),
             orphans: Vec::new(),
             coverage: None,
+            proven_window: None,
         }
     }
 

@@ -568,6 +568,86 @@ fn a_search_inside_the_proven_window_is_judged() {
 }
 
 #[test]
+fn the_report_names_the_window_the_ledger_proved() {
+    // Refusing a wider window is only half the story: the report that is allowed
+    // to exist should say what checked it. Two reports can carry the same
+    // `search` field while one was backed by a capture and the other was judged
+    // on an operator's own file, and a reader holding the saved JSON deserves
+    // to tell them apart.
+    let ledger = capture_window_900_1000("proven");
+    let output = scan_over(
+        &ledger,
+        &[
+            "--from-block",
+            "900",
+            "--to-block",
+            "1000",
+            "--fail-on",
+            "none",
+        ],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "an in-window search must be judged: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = json_of(&output);
+    assert_eq!(report["search"]["from_block"], 900);
+    assert_eq!(report["proven_window"]["from_block"], 900);
+    assert_eq!(report["proven_window"]["to_block"], 1000);
+    assert_eq!(report["proven_window"]["records"], 4);
+
+    // The terminal rendering has to carry the same sentence; a field only a
+    // JSON reader can see would leave the CI log silent about it.
+    let text = run_env(
+        &[
+            "--config",
+            "recon.example.toml",
+            "scan",
+            "--from-block",
+            "900",
+            "--to-block",
+            "1000",
+            "--fail-on",
+            "none",
+        ],
+        &[("RECON_LEDGER_PATH", &ledger)],
+    );
+    assert!(
+        String::from_utf8_lossy(&text.stdout).contains("proven=900..=1000 (4 records)"),
+        "{}",
+        String::from_utf8_lossy(&text.stdout)
+    );
+
+    // Without a sidecar nothing was proven, and the report must not claim otherwise: `search` alone
+    // is the whole story there.
+    let sidecar = window_file(&ledger);
+    std::fs::remove_file(&sidecar).ok();
+    let unclaimed = scan_over(
+        &ledger,
+        &[
+            "--from-block",
+            "900",
+            "--to-block",
+            "1000",
+            "--fail-on",
+            "none",
+        ],
+    );
+    assert_eq!(unclaimed.status.code(), Some(0));
+    let report = json_of(&unclaimed);
+    assert!(
+        report.get("proven_window").is_none(),
+        "a ledger without a sidecar must not grow a proven window: {report}"
+    );
+
+    if let Some(dir) = ledger.parent() {
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[test]
 fn an_unfinished_capture_is_not_judged() {
     // A capture that cannot prove its window leaves the blocks it did read plus
     // a checkpoint saying "more to come". Scanning that file would answer for

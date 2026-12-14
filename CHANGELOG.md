@@ -7,6 +7,16 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- The report carries `proven_window` when its ledger brought a sidecar. `scan` already refuses a
+  search wider than the capture proved; this records the other half — which window allowed the
+  report that *did* print. Two reports can share an identical `search` while one was checked
+  against a capture and the other was judged on an operator's own file, and a saved JSON is the
+  only place a later reader can still tell them apart. The field is `from_block`, `to_block` and
+  the `records` the sidecar reported (corroboration: the recording-count refusal already
+  established the file agrees), the terminal renderer prints
+  `proven=900..=1000 (4 records)`, and a ledger without a sidecar keeps its existing bytes — an
+  absent field means "nothing was claimed", while a false claim is a `66` with no report. Raw
+  output: [`docs/evidence/2026-12-14-proven-window/`](docs/evidence/2026-12-14-proven-window/).
 - `scan` refuses a ledger whose capture never finished. A capture that stops (`66`, one block alone
   filling its page) leaves the blocks it did read on disk plus `<out>.checkpoint.json` and writes no
   `<out>.window.json` — so the sidecar rule below read the prefix as "no claim" and judged it over

@@ -128,7 +128,9 @@ docs/
    own record that it stopped, so the file is a prefix and the resume is the only thing allowed to
    turn it into a window. The window then reaches the reconciler as `proven_window`, and `pass()`
    refuses a resolved search range outside it — the extra blocks were never read, and "never read"
-   is indistinguishable from "nothing happened there" in every field of the report.
+   is indistinguishable from "nothing happened there" in every field of the report. When the range
+   passes, the same window is copied into the report's `proven_window`, so the saved artifact names
+   the evidence it stood on instead of leaving a later reader to guess.
 4. `chain.tip()` once per run — every confirmation count is relative to this tip, except when an
    explicit `--from-block/--to-block` range is given: the range's `to_block` is then the audit's
    "now", so a historical range does not borrow burial it gained afterwards.

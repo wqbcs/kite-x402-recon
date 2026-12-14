@@ -303,6 +303,12 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   leaves its `<out>.checkpoint.json` and no window, and `scan` refuses that state too (`66`,
   `stdout` empty, the message names `capture --resume`): a prefix of a window is not a window, and
   the resume that would make it one is the only thing that may write the claim.
+- **The report names the window it stood on.** A judged `scan` against a captured ledger carries
+  `proven_window` (`from_block`, `to_block`, `records`) — the sidecar fields reduced to what a
+  reader needs. The terminal renderer prints the same sentence as `proven=900..=1000 (4 records)`.
+  A ledger without a sidecar keeps its old bytes (no field): absent means "no claim was made", not
+  "a claim was checked and found false" — the latter is the `66` above, which prints no report at
+  all. `serve` and `audit` never read a sidecar, so their reports never grow the field.
 - **A window is read in pages, not assumed to fit one.** `eth_getLogs` has no cursor: a node that
   returns `limit` logs for a range leaves the caller unable to tell "that is all" from "that is the
   cap". So any query that comes back with `--chunk-limit` transfers is split in half and re-read,

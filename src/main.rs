@@ -569,7 +569,11 @@ async fn scan(
                         return ExitCode::from(66);
                     }
                 }
-                reconciler = reconciler.with_proven_window(window.from_block, window.to_block);
+                reconciler = reconciler.with_proven_window(kite_x402_recon::model::ProvenWindow {
+                    from_block: window.from_block,
+                    to_block: window.to_block,
+                    records: window.records as u64,
+                });
             }
             Ok(None) => {}
             Err(e) => {

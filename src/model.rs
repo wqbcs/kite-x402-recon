@@ -189,6 +189,25 @@ pub struct Coverage {
     pub uncovered_blocks: u64,
 }
 
+/// The window a captured ledger proved complete, read from the sidecar
+/// `capture` writes beside it.
+///
+/// A report that names its search window but not what backed it leaves the
+/// reader to guess: a ledger with no sidecar is judged anyway (an operator's
+/// own file, or a gateway ledger), so two reports with identical `search`
+/// fields can rest on very different evidence. Recording the proven window
+/// makes that difference part of the saved artifact, which is what a later
+/// audit or a third party is actually reading.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProvenWindow {
+    pub from_block: u64,
+    pub to_block: u64,
+    /// Records the capture reported writing. `scan` already refused the ledger
+    /// when the file disagreed, so this travels as corroboration, not a count
+    /// the reader has to re-derive.
+    pub records: u64,
+}
+
 /// Full report returned by `scan` and `/api/v1/reconcile`.
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
@@ -231,6 +250,14 @@ pub struct Report {
     /// a one-shot `scan` and a healthy watch loop keep their existing bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<Coverage>,
+    /// The window the ledger's own sidecar proved complete.
+    ///
+    /// Absent for a ledger without a sidecar (a gateway ledger or a hand-written
+    /// file): those are still judged, so an absent field means "the evidence
+    /// carried no claim", not "the claim was checked and found false" — the
+    /// latter is a `66` refusal and produces no report at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proven_window: Option<ProvenWindow>,
 }
 
 /// Parse an atomic amount from a decimal string.

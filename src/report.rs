@@ -47,6 +47,13 @@ pub fn to_text(report: &Report) -> String {
         "total={} matched={} pending={} mismatched={} failed={} unknown={} orphans={} duplicates={}",
         s.total, s.matched, s.pending, s.mismatched, s.failed, s.unknown, s.orphans, s.duplicates
     );
+    if let Some(proven) = &report.proven_window {
+        let _ = writeln!(
+            out,
+            "proven={}..={} ({} records) — the ledger's capture says it read these blocks end to end",
+            proven.from_block, proven.to_block, proven.records
+        );
+    }
     if report.mode == "mock" {
         let _ = writeln!(
             out,
@@ -95,6 +102,13 @@ pub fn to_markdown(report: &Report) -> String {
         }
     );
     let _ = writeln!(out);
+    if let Some(proven) = &report.proven_window {
+        let _ = writeln!(
+            out,
+            "> ledger window proven complete: {}..={} ({} records)",
+            proven.from_block, proven.to_block, proven.records
+        );
+    }
     let _ = writeln!(out, "| outcome | id | amount | tx | reason |");
     let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
     for record in &report.records {
@@ -453,6 +467,7 @@ mod tests {
                 amount_atomic: "5000".into(),
             }],
             coverage: None,
+            proven_window: None,
         }
     }
 

@@ -1,0 +1,8 @@
+# recon scan --from-block 900 --to-block 1000 (mock fixture, tip 1000)
+# command: recon --config recon.example.toml capture --from-block 900 --to-block 1000 --out <tmp>/captured.jsonl
+# recorded 2026-12-14T01:55Z, exit 0
+2026-12-14T01:55:08.197760Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+mode=mock chain_id=2368 blocks=900..1000 receiver=0x2222222222222222222222222222222222222222 records=4 out=C:\Users\gwc\AppData\Local\Temp\recon-evidence-proven-503e86cf\captured.jsonl
+2026-12-14T01:55:08.205318Z  INFO recon: ledger captured records=4 queries=1 splits=0 path=C:\Users\gwc\AppData\Local\Temp\recon-evidence-proven-503e86cf\captured.jsonl from_block=900 to_block=1000 start_block=900 receiver=0x2222222222222222222222222222222222222222
+
+

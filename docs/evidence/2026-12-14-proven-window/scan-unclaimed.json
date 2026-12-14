@@ -1,0 +1,72 @@
+2026-12-14T01:55:08.948240Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-14T01:55:08.951343Z  INFO recon: scan finished total=4 matched=2 pending=2 mismatched=0 failed=0 orphans=0 exit_code=0
+{
+  "anchored": false,
+  "chain_id": 2368,
+  "chain_tip": 1000,
+  "fingerprint": "sha256:11f0c7e940f08c93646dbda15fba3ee4ebbe0b9cec36a78361e3c2d0da41535b",
+  "generated_at": "2026-12-14T01:55:08Z",
+  "mode": "mock",
+  "orphans": [],
+  "receiver": "0x2222222222222222222222222222222222222222",
+  "records": [
+    {
+      "amount_atomic": "10000",
+      "block_number": 990,
+      "confirmations": 11,
+      "id": "0x1111111111111111111111111111111111111111111111111111111111111111",
+      "outcome": "matched",
+      "pay_to": "0x2222222222222222222222222222222222222222",
+      "payer": "0x4444444444444444444444444444444444444444",
+      "reason": "transfer of 10000 atomic units confirmed at block 990",
+      "tx_hash": "0x1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "amount_atomic": "10000",
+      "id": "0x2222222222222222222222222222222222222222222222222222222222222222",
+      "outcome": "pending",
+      "pay_to": "0x2222222222222222222222222222222222222222",
+      "payer": "0x5555555555555555555555555555555555555555",
+      "reason": "no receipt yet; the gateway may have submitted it very recently",
+      "tx_hash": "0x2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "amount_atomic": "5000",
+      "block_number": 995,
+      "confirmations": 6,
+      "id": "0x3333333333333333333333333333333333333333333333333333333333333333",
+      "outcome": "matched",
+      "pay_to": "0x2222222222222222222222222222222222222222",
+      "payer": "0x4444444444444444444444444444444444444444",
+      "reason": "transfer of 5000 atomic units confirmed at block 995",
+      "tx_hash": "0x3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    {
+      "amount_atomic": "25000",
+      "id": "0x6666666666666666666666666666666666666666666666666666666666666666",
+      "outcome": "pending",
+      "pay_to": "0x2222222222222222222222222222222222222222",
+      "payer": "0x9999999999999999999999999999999999999999",
+      "reason": "no receipt yet; the gateway may have submitted it very recently",
+      "tx_hash": "0x6666666666666666666666666666666666666666666666666666666666666666"
+    }
+  ],
+  "search": {
+    "block_seconds": null,
+    "from_block": 900,
+    "lookback_blocks": 100,
+    "to_block": 1000
+  },
+  "summary": {
+    "duplicates": 0,
+    "failed": 0,
+    "matched": 2,
+    "mismatched": 0,
+    "orphans": 0,
+    "pending": 2,
+    "total": 4,
+    "unknown": 0
+  },
+  "window_minutes": 60
+}
+

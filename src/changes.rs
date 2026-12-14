@@ -400,6 +400,7 @@ mod tests {
             records,
             orphans: Vec::new(),
             coverage: None,
+            proven_window: None,
         }
     }
 
