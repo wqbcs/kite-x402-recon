@@ -808,3 +808,95 @@ fn a_foreign_edited_or_short_window_is_refused() {
         std::fs::remove_dir_all(dir).ok();
     }
 }
+
+#[test]
+fn a_ledger_edited_after_its_capture_cannot_keep_its_window() {
+    // The record count proves how many records there were; the digest proves
+    // which file they were in. Rewriting one record keeps the count and the
+    // declared window intact while the blocks the file speaks for change, so a
+    // clean verdict over that window would rest on evidence that no longer
+    // exists.
+    let ledger = capture_window_900_1000("rewritten");
+    let inside = ["--from-block", "900", "--to-block", "1000"];
+    assert_eq!(scan_over(&ledger, &inside).status.code(), Some(0));
+
+    let text = std::fs::read_to_string(&ledger).unwrap_or_else(|e| panic!("{e}"));
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut record: serde_json::Value =
+        serde_json::from_str(&lines[0]).unwrap_or_else(|e| panic!("{e}"));
+    record["amount_atomic"] = serde_json::json!("1");
+    lines[0] = serde_json::to_string(&record).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&ledger, format!("{}\n", lines.join("\n"))).ok();
+
+    let output = scan_over(&ledger, &inside);
+    assert_eq!(
+        output.status.code(),
+        Some(66),
+        "an edited ledger is not the file the window was written for"
+    );
+    assert!(output.stdout.is_empty(), "no report may be rendered");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("not the file its window was written for"),
+        "{stderr}"
+    );
+
+    // The message names what fixes it: capture the window again.
+    let out = ledger.to_string_lossy().to_string();
+    let recaptured = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--from-block",
+        "900",
+        "--to-block",
+        "1000",
+        "--out",
+        &out,
+    ]);
+    assert!(
+        recaptured.status.success(),
+        "re-capturing must succeed: {}",
+        String::from_utf8_lossy(&recaptured.stderr)
+    );
+    assert_eq!(
+        scan_over(&ledger, &inside).status.code(),
+        Some(0),
+        "a re-captured ledger is judged again"
+    );
+
+    if let Some(dir) = ledger.parent() {
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[test]
+fn a_window_that_cannot_name_its_bytes_is_refused() {
+    // A sidecar without a digest says which blocks were read but not which file
+    // holds the proof, so it cannot be checked at all — the reason the format
+    // is versioned rather than extended in place.
+    let ledger = capture_window_900_1000("nameless");
+    let window = window_file(&ledger);
+    let proven = std::fs::read_to_string(&window).unwrap_or_else(|e| panic!("{e}"));
+    let mut proven: serde_json::Value =
+        serde_json::from_str(&proven).unwrap_or_else(|e| panic!("{e}"));
+    proven["ledger_digest"] = serde_json::json!("");
+    std::fs::write(
+        &window,
+        serde_json::to_vec_pretty(&proven).unwrap_or_else(|e| panic!("{e}")),
+    )
+    .ok();
+
+    let output = scan_over(&ledger, &["--from-block", "900", "--to-block", "1000"]);
+    assert_eq!(output.status.code(), Some(66));
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("does not name the ledger bytes"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    if let Some(dir) = ledger.parent() {
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

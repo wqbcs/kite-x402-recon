@@ -385,7 +385,13 @@ pub fn to_jsonl(records: &[LedgerRecord]) -> Result<String> {
 }
 
 /// Serialised form of the window a captured ledger proves complete.
-pub const WINDOW_VERSION: u32 = 1;
+///
+/// Version 2 additionally names the exact bytes of the ledger. A record count
+/// alone cannot tell a captured ledger from one edited after the capture:
+/// rewriting a record, or swapping in another capture that happens to hold as
+/// many records, keeps the count and the declared window intact while changing
+/// which blocks the file actually speaks for.
+pub const WINDOW_VERSION: u32 = 2;
 
 /// Path of the provenance file that belongs to a captured ledger.
 #[must_use]
@@ -419,10 +425,21 @@ pub struct LedgerWindow {
     pub to_block: u64,
     /// Records the ledger holds, so a truncated file is noticed.
     pub records: usize,
+    /// Digest of the exact ledger bytes, in the `sha256:<hex>` form
+    /// [`crate::fingerprint::sha256_hex`] produces.
+    ///
+    /// [`write_window`] fills it from the file it is written beside, so it
+    /// cannot disagree with the ledger at capture time; [`ledger_matches`]
+    /// re-checks it before a window is believed. The record count above cannot
+    /// do that job: an edited ledger that still holds as many records passes it.
+    pub ledger_digest: String,
 }
 
 impl LedgerWindow {
     /// The window `plan` was read over, once the run finished.
+    ///
+    /// The digest is left empty here and filled by [`write_window`], the only
+    /// code that can see the finished file.
     #[must_use]
     pub fn new(plan: &CapturePlan, chain_id: u64, records: usize) -> Self {
         Self {
@@ -433,6 +450,7 @@ impl LedgerWindow {
             from_block: plan.from_block,
             to_block: plan.to_block,
             records,
+            ledger_digest: String::new(),
         }
     }
 
@@ -447,14 +465,36 @@ impl LedgerWindow {
 
 /// Writes the provenance beside `out`, through a temporary file so a reader
 /// cannot observe half a sidecar.
+///
+/// The digest is taken from `out` here rather than passed in, so the sidecar
+/// and the ledger it describes cannot be written from two different values.
 pub fn write_window(out: &std::path::Path, window: &LedgerWindow) -> Result<()> {
+    let window = LedgerWindow {
+        ledger_digest: ledger_digest(out)?,
+        ..window.clone()
+    };
     let path = window_path(out);
     let mut temp = path.clone().into_os_string();
     temp.push(".tmp");
     let temp = std::path::PathBuf::from(temp);
-    std::fs::write(&temp, serde_json::to_vec_pretty(window)?)?;
+    std::fs::write(&temp, serde_json::to_vec_pretty(&window)?)?;
     std::fs::rename(&temp, &path)?;
     Ok(())
+}
+
+/// The `sha256:<hex>` digest of a file's bytes.
+fn ledger_digest(path: &std::path::Path) -> Result<String> {
+    Ok(crate::fingerprint::sha256_hex(&std::fs::read(path)?))
+}
+
+/// Whether the ledger on disk is the exact file `window` was written for.
+///
+/// A window is a statement about the bytes that were read. Once those bytes
+/// change — a record rewritten, a line replaced, another capture copied over
+/// the path — the statement describes a file that no longer exists, even when
+/// the replacement holds the same number of records.
+pub fn ledger_matches(out: &std::path::Path, window: &LedgerWindow) -> Result<bool> {
+    Ok(ledger_digest(out)? == window.ledger_digest)
 }
 
 /// Counts the records a JSONL ledger holds, so a window that declares how many
@@ -486,6 +526,19 @@ pub fn read_window(out: &std::path::Path) -> std::result::Result<Option<LedgerWi
             path.display(),
             window.version,
             WINDOW_VERSION
+        ));
+    }
+    // A sidecar without a digest cannot say which bytes it certified, which is
+    // the whole point of version 2; refuse it rather than accept a window that
+    // may describe a different file.
+    let hex = window
+        .ledger_digest
+        .strip_prefix(crate::fingerprint::PREFIX)
+        .unwrap_or_default();
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "{} does not name the ledger bytes it was written for",
+            path.display()
         ));
     }
     Ok(Some(window))

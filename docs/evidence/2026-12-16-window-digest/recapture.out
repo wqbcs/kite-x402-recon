@@ -1,0 +1,1 @@
+mode=mock chain_id=2368 blocks=900..1000 receiver=0x2222222222222222222222222222222222222222 records=4 out=docs/evidence/2026-12-16-window-digest/captured.jsonl

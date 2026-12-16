@@ -209,6 +209,12 @@ fn a_captured_ledger_names_its_chain_and_is_refused_on_another_one() {
     if let Err(e) = std::fs::write(&path, &body) {
         panic!("cannot rewrite captured ledger: {e}");
     }
+    // The rewrite makes this an operator's own file, not a capture: the window
+    // beside it names the bytes that were actually captured, so keeping it would
+    // (rightly) have the scan refuse the file instead of judging its records.
+    // The question here is what to do with records that name another chain, so
+    // the sidecar goes.
+    let _ = std::fs::remove_file(format!("{path_arg}.window.json"));
 
     // Reading the same evidence against another chain must be refused, not
     // blamed on the money: all four records become unknown and the reason

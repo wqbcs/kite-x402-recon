@@ -94,10 +94,13 @@ docs/
    tx hash as id (`#2`, `#3` suffixes when one transaction emits several transfers).
 4. Write JSONL; nothing is signed, nothing is retried.
 5. Write `<out>.window.json` beside it — the `LedgerWindow` (version, chain, token, receiver, range,
-   record count) that states what the file can speak for — through a temp file and a rename, so a
-   reader never observes half a sidecar. A fresh capture removes an older sidecar first, otherwise a
-   narrower ledger would inherit a wider claim. The JSONL alone cannot carry this: its records name
-   where they landed, not which blocks were read.
+   record count, and the digest of the ledger's own bytes) that states what the file can speak for —
+   through a temp file and a rename, so a reader never observes half a sidecar. A fresh capture
+   removes an older sidecar first, otherwise a narrower ledger would inherit a wider claim. The
+   JSONL alone cannot carry this: its records name where they landed, not which blocks were read.
+   The digest is taken from the finished file inside `write_window`, so the two cannot be written
+   from different values, and `ledger_matches` re-checks it on read: a record count survives an
+   edit that rewrites a record in place, the bytes do not.
 
 ### `audit`
 
@@ -124,7 +127,9 @@ docs/
    also brings the window beside it: `scan` reads `<path>.window.json` (a missing one is "no claim",
    which keeps gateway and pre-feature ledgers working) and refuses `66` when it names another
    chain/token/receiver, carries an unknown version, or the ledger holds fewer records than it
-   declares. A `<path>.checkpoint.json` beside the ledger is refused `66` as well — the capture's
+   declares. It also refuses a file whose bytes are not the ones the sidecar was written for: the
+   count says how many records there were, the digest says which file they were in. A
+   `<path>.checkpoint.json` beside the ledger is refused `66` as well — the capture's
    own record that it stopped, so the file is a prefix and the resume is the only thing allowed to
    turn it into a window. The window then reaches the reconciler as `proven_window`, and `pass()`
    refuses a resolved search range outside it — the extra blocks were never read, and "never read"

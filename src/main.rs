@@ -569,6 +569,29 @@ async fn scan(
                         return ExitCode::from(66);
                     }
                 }
+                // The count says how many records there were; the digest says
+                // which file they were. A ledger edited after its capture keeps
+                // the count while the window it still declares covers blocks
+                // the file no longer holds.
+                match capture::ledger_matches(path, &window) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        tracing::error!(
+                            path = %path.display(),
+                            window = %capture::window_path(path).display(),
+                            "the ledger is not the file its window was written for: the bytes \
+                             changed after the capture, so the declared window {from_block}..={to_block} \
+                             no longer speaks for what this file holds",
+                            from_block = window.from_block,
+                            to_block = window.to_block
+                        );
+                        return ExitCode::from(66);
+                    }
+                    Err(e) => {
+                        tracing::error!("cannot use the ledger's window: {e}");
+                        return ExitCode::from(66);
+                    }
+                }
                 reconciler = reconciler.with_proven_window(kite_x402_recon::model::ProvenWindow {
                     from_block: window.from_block,
                     to_block: window.to_block,

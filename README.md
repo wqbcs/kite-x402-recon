@@ -260,12 +260,14 @@ Two things to know:
   bounded memory and `--resume` continues where the last stored block ended (kept ids included, so
   a transfer spanning two chunks cannot be counted twice).
 - **A captured ledger says which blocks it read.** `capture` writes `<out>.window.json` beside the
-  ledger (`version`, `chain_id`, `token`, `receiver`, `from_block`, `to_block`, `records`), and `scan`
-  reads it before resolving any window. A search window wider than the proven one exits `66` and
-  renders no report: the extra blocks were never captured, and "never captured" reads exactly like
-  "nothing happened there". The same ledger asked a range inside the window is judged normally, so
-  the refusal names its own fix. A ledger shorter than the record count it declares, a sidecar
-  written for another receiver, or an older `version` is refused the same way. A ledger with no
+  ledger (`version`, `chain_id`, `token`, `receiver`, `from_block`, `to_block`, `records`, and the
+  digest of the ledger's own bytes), and `scan` reads it before resolving any window. A search
+  window wider than the proven one exits `66` and renders no report: the extra blocks were never
+  captured, and "never captured" reads exactly like "nothing happened there". The same ledger asked
+  a range inside the window is judged normally, so the refusal names its own fix. A ledger shorter
+  than the record count it declares, a sidecar written for another receiver, an older `version`, or
+  a ledger whose bytes are not the ones the sidecar was written for (one record rewritten in place
+  keeps the count) is refused the same way. A ledger with no
   sidecar (a gateway ledger, or one written before this feature) keeps the previous behaviour —
   unless its capture stopped before the end: `<out>.checkpoint.json` beside the ledger is refused
   (`66`, naming `--resume`), because a prefix of a window is not a window. The report that is
@@ -274,8 +276,9 @@ Two things to know:
   field, so "nothing was claimed" stays distinguishable from "claimed, checked, and refused" (the
   latter is `66` and prints no report). Raw
   output: [`docs/evidence/2026-12-13-ledger-window/`](docs/evidence/2026-12-13-ledger-window/),
-  [`docs/evidence/2026-12-13-unfinished-capture/`](docs/evidence/2026-12-13-unfinished-capture/) and
-  [`docs/evidence/2026-12-14-proven-window/`](docs/evidence/2026-12-14-proven-window/).
+  [`docs/evidence/2026-12-13-unfinished-capture/`](docs/evidence/2026-12-13-unfinished-capture/),
+  [`docs/evidence/2026-12-14-proven-window/`](docs/evidence/2026-12-14-proven-window/) and
+  [`docs/evidence/2026-12-16-window-digest/`](docs/evidence/2026-12-16-window-digest/).
 - **The range can be derived from the audit window**: `capture --window-minutes 1440` samples the
   chain's actual block time (tip vs. up to 1000 blocks back) and rounds the block count up, so the
   range is never short. On Kite testnet that measured ~886 s/block on 2026-11-23 — a fixed

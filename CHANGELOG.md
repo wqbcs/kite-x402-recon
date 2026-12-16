@@ -7,6 +7,18 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- Window `version` 2: the sidecar names the exact bytes it certifies. A record count cannot tell a
+  captured ledger from one edited afterwards — rewrite a record, or copy another capture over the
+  path that happens to hold as many records, and the count and the declared window both still
+  match while the file proves something else. `capture` now takes a `sha256` of the finished ledger
+  inside `write_window` (so the sidecar and the file cannot be written from two different values)
+  and stores it as `ledger_digest`; `scan` re-computes it before believing any window and refuses
+  `66` (`the ledger is not the file its window was written for`) with empty stdout when the bytes
+  changed, naming re-capture as the fix. A sidecar that cannot name its bytes — an empty or
+  malformed digest, or a version 1 file written by the previous build — is refused the same way: an
+  unverifiable claim is not a weaker claim but a different one. The CLI test captures, rewrites one
+  record in place, sees the refusal, re-captures and sees the verdict return. Raw output:
+  [`docs/evidence/2026-12-16-window-digest/`](docs/evidence/2026-12-16-window-digest/).
 - The report carries `proven_window` when its ledger brought a sidecar. `scan` already refuses a
   search wider than the capture proved; this records the other half — which window allowed the
   report that *did* print. Two reports can share an identical `search` while one was checked

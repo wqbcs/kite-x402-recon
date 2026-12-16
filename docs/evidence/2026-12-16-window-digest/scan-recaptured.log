@@ -1,0 +1,3 @@
+2026-12-16T14:29:14.265384Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-16T14:29:14.266694Z  INFO recon: the ledger states the window it proved complete path=docs/evidence/2026-12-16-window-digest/captured.jsonl.window.json from_block=900 to_block=1000 records=4
+2026-12-16T14:29:14.268398Z  INFO recon: scan finished total=4 matched=2 pending=2 mismatched=0 failed=0 orphans=0 exit_code=0

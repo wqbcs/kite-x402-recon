@@ -1,0 +1,2 @@
+2026-12-16T14:29:13.907162Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-16T14:29:13.954366Z  INFO recon: ledger captured records=4 queries=1 splits=0 path=docs/evidence/2026-12-16-window-digest/captured.jsonl from_block=900 to_block=1000 start_block=900 receiver=0x2222222222222222222222222222222222222222

@@ -289,8 +289,9 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   their transfers correspondingly show up as `orphans`. `tests/cli_capture.rs` pins that refusal.
 - The written file is exactly `ledger.kind = "file"` input, so `scan` accepts it unchanged.
 - **A captured ledger states the window it proves.** Beside the ledger, `capture` writes
-  `<out>.window.json`: `version`, `chain_id`, `token`, `receiver`, `from_block`, `to_block` and the
-  number of records written. The JSONL alone cannot say this — a record names the block it landed in,
+  `<out>.window.json`: `version`, `chain_id`, `token`, `receiver`, `from_block`, `to_block`, the
+  number of records written and (version 2) the digest of the ledger's own bytes. The JSONL alone
+  cannot say this — a record names the block it landed in,
   not which blocks were read — so "no transfer here" and "never captured here" are the same file
   once it leaves the machine that wrote it. `scan` reads the sidecar before resolving any range: a
   search window it does not cover exits `66` with an empty stdout and a message naming both windows
@@ -309,6 +310,16 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   A ledger without a sidecar keeps its old bytes (no field): absent means "no claim was made", not
   "a claim was checked and found false" — the latter is the `66` above, which prints no report at
   all. `serve` and `audit` never read a sidecar, so their reports never grow the field.
+- **The sidecar names the bytes it certifies.** A record count says how many records there were,
+  not which file they were in: rewriting one record, or copying another capture over the path that
+  happens to hold as many records, leaves the count and the declared window intact while changing
+  what the file actually proves. Window `version` 2 therefore carries `ledger_digest` — the
+  `sha256:<hex>` of the exact ledger bytes, taken from the finished file by `capture` itself — and
+  `scan` re-computes it before believing any window. A file whose bytes changed after its capture
+  exits `66` with `the ledger is not the file its window was written for` and prints no report;
+  re-capturing the window is the fix, and the CLI test does exactly that. A sidecar that cannot name
+  its bytes (a missing or malformed digest, or a version 1 file written before this) is refused the
+  same way: an unverifiable claim is not a weaker claim, it is a different one.
 - **A window is read in pages, not assumed to fit one.** `eth_getLogs` has no cursor: a node that
   returns `limit` logs for a range leaves the caller unable to tell "that is all" from "that is the
   cap". So any query that comes back with `--chunk-limit` transfers is split in half and re-read,
@@ -481,7 +492,7 @@ are part of the document.
 | 0 | Clean: no class selected through `--fail-on` is present (pending is allowed unless asked for). |
 | 1 | At least one selected finding class is present: `differences` (`mismatched`/`failed`), `orphans` or `unknown`; for `doctor`, warnings only (advisory, nothing failed). |
 | 2 | `pending` is selected (`--strict` or `--fail-on pending`) and at least one record is still pending; for `inspect`, one of the asked records is `pending` or `unknown`; for `doctor`, at least one check failed. |
-| 66 | `inspect`: the ledger does not carry one of the asked transactions (no input); `capture`: one block alone filled the query page, so the range cannot be proven complete; `scan`: the ledger's window does not cover the requested blocks, or the sidecar/ledger pair cannot be trusted, so nothing may be judged; `verify`: the file carries no usable fingerprint, so nothing can be proven about it. |
+| 66 | `inspect`: the ledger does not carry one of the asked transactions (no input); `capture`: one block alone filled the query page, so the range cannot be proven complete; `scan`: the ledger's window does not cover the requested blocks, the ledger is no longer the file that window was written for, or the sidecar/ledger pair cannot be trusted, so nothing may be judged; `verify`: the file carries no usable fingerprint, so nothing can be proven about it. |
 | 69 | Chain/RPC failure. |
 | 70 | Internal failure (serialisation, server crash). |
 | 71 | Cannot bind the API address. |
