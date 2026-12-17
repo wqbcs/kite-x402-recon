@@ -225,11 +225,13 @@ pub fn local_checks(
     config: &Config,
     ledger_desc: Option<&str>,
     records: &crate::error::Result<Vec<LedgerRecord>>,
+    window: &WindowProbe,
     api_token_present: bool,
     bind: &BindProbe,
 ) -> Vec<Check> {
     vec![
         ledger_check(config, ledger_desc, records),
+        window_check(window),
         bind_check(bind),
         auth_check(config, api_token_present, bind),
         alert_check(config),
@@ -444,6 +446,126 @@ async fn window_coverage(
     )
 }
 
+/// What the provenance beside the configured ledger allowed doctor to say,
+/// resolved once by the caller (it needs the filesystem) so the verdict stays a
+/// pure function of this value.
+///
+/// `scan` refuses a captured ledger it cannot stand behind with exit `66`.
+/// Doctor's job is to say the same thing *before* an operator discovers it in
+/// the middle of a CI run, and to name the re-capture that fixes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowProbe {
+    /// Not a local file: an HTTP ledger was never written by a capture, so
+    /// there is no sidecar to look for.
+    NotAFile,
+    /// A file ledger with no sidecar. Not a finding on its own — gateway ledgers
+    /// and ledgers written before this feature have none — but it also means the
+    /// file cannot say which blocks it read.
+    Unclaimed,
+    /// A sidecar that is there and cannot be used at all; the reason is
+    /// [`crate::capture::read_window`]'s own.
+    Unreadable(String),
+    /// Written for another chain, token or receiver.
+    Foreign,
+    /// Declares a different number of records than the file holds.
+    Records { declared: usize, actual: usize },
+    /// The file's bytes are not the ones the sidecar was written for.
+    Edited,
+    /// The sidecar describes exactly the file on disk.
+    Proven {
+        from_block: u64,
+        to_block: u64,
+        records: usize,
+    },
+}
+
+impl WindowProbe {
+    /// Reads the sidecar beside `path` and compares it with the file. Reads
+    /// only: no writes, no repairs, no re-capture.
+    #[must_use]
+    pub fn resolve(config: &Config, path: Option<&std::path::Path>) -> Self {
+        let Some(path) = path else {
+            return Self::NotAFile;
+        };
+        let window = match crate::capture::read_window(path) {
+            Ok(Some(window)) => window,
+            Ok(None) => return Self::Unclaimed,
+            Err(reason) => return Self::Unreadable(reason),
+        };
+        if !window.describes(
+            config.chain.chain_id,
+            &config.chain.token_address,
+            &config.reconcile.receiver,
+        ) {
+            return Self::Foreign;
+        }
+        let actual = match crate::capture::count_records(path) {
+            Ok(actual) => actual,
+            Err(reason) => return Self::Unreadable(reason),
+        };
+        if actual != window.records {
+            return Self::Records {
+                declared: window.records,
+                actual,
+            };
+        }
+        match crate::capture::ledger_matches(path, &window) {
+            Ok(true) => Self::Proven {
+                from_block: window.from_block,
+                to_block: window.to_block,
+                records: window.records,
+            },
+            Ok(false) => Self::Edited,
+            Err(e) => Self::Unreadable(format!("cannot read {}: {e}", path.display())),
+        }
+    }
+}
+
+fn window_check(probe: &WindowProbe) -> Check {
+    match probe {
+        WindowProbe::NotAFile => Check::skip(
+            "ledger.window",
+            "ledger is an HTTP endpoint: no capture wrote a window beside it, so `scan` judges what the records support",
+        ),
+        WindowProbe::Unclaimed => Check::skip(
+            "ledger.window",
+            "no window beside the ledger: it cannot say which blocks it read, so `scan` only refuses ranges its records contradict",
+        ),
+        WindowProbe::Unreadable(reason) => Check::fail(
+            "ledger.window",
+            format!("the window beside the ledger cannot be used: {reason}"),
+            "re-run `recon capture` for this ledger: the sidecar is written by the capture that read the blocks",
+        ),
+        WindowProbe::Foreign => Check::fail(
+            "ledger.window",
+            "the window beside the ledger was written for another chain, token or receiver",
+            "point ledger.path at the ledger that window belongs to, or `recon capture` this one",
+        ),
+        WindowProbe::Records { declared, actual } => Check::fail(
+            "ledger.window",
+            format!(
+                "the window declares {declared} records but the ledger holds {actual}: the file was truncated or swapped after its capture"
+            ),
+            "re-run `recon capture`: a scan would refuse this file with exit 66",
+        ),
+        WindowProbe::Edited => Check::fail(
+            "ledger.window",
+            "the ledger is not the file its window was written for: the bytes changed after the capture",
+            "re-run `recon capture`: a scan would refuse this file with exit 66",
+        ),
+        WindowProbe::Proven {
+            from_block,
+            to_block,
+            records,
+        } => Check::ok(
+            "ledger.window",
+            format!(
+                "the ledger proves {from_block}..={to_block} ({records} records); `scan` holds it to that window"
+            ),
+        ),
+    }
+}
+
 /// Checks that read the chain. A mock install still runs them: a fixture carries
 /// its own tip and token, and a fixture that disagrees with the config is the
 /// same class of bug as a live RPC that does.
@@ -575,6 +697,7 @@ mod tests {
             &config,
             Some("fixtures/ledger.jsonl"),
             &Ok(vec![record("a", None)]),
+            &WindowProbe::Unclaimed,
             true,
             &BindProbe::Free(
                 "127.0.0.1:8081"
@@ -707,6 +830,53 @@ mod tests {
                 .contains("1 transaction(s) claimed more than once"),
             "{}",
             check.detail
+        );
+    }
+
+    #[test]
+    fn the_window_verdict_matches_what_a_scan_would_do_with_the_same_file() {
+        // A claim that cannot be checked is a `fail` with the re-capture named:
+        // scan exits 66 on exactly these, and doctor must not let the operator
+        // find out mid-audit.
+        for (probe, want) in [
+            (WindowProbe::Unreadable("bad version".into()), Status::Fail),
+            (WindowProbe::Foreign, Status::Fail),
+            (
+                WindowProbe::Records {
+                    declared: 4,
+                    actual: 3,
+                },
+                Status::Fail,
+            ),
+            (WindowProbe::Edited, Status::Fail),
+        ] {
+            let check = window_check(&probe);
+            assert_eq!(check.status, want, "{probe:?}");
+            let fix = check.fix.as_deref().unwrap_or_default();
+            assert!(
+                fix.contains("recon capture") || fix.contains("ledger.path"),
+                "{probe:?} names no action: {fix}"
+            );
+        }
+
+        // "Nobody claimed anything" is not a failure: a gateway ledger and a
+        // pre-feature ledger are both unclaimed, and a skip never votes.
+        for probe in [WindowProbe::NotAFile, WindowProbe::Unclaimed] {
+            let check = window_check(&probe);
+            assert_eq!(check.status, Status::Skip, "{probe:?}");
+            assert!(check.fix.is_none(), "a skip carries no fix: {probe:?}");
+        }
+
+        let proven = window_check(&WindowProbe::Proven {
+            from_block: 900,
+            to_block: 1000,
+            records: 4,
+        });
+        assert_eq!(proven.status, Status::Ok);
+        assert!(
+            proven.detail.contains("900..=1000 (4 records)"),
+            "{}",
+            proven.detail
         );
     }
 

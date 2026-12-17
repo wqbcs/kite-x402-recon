@@ -199,3 +199,68 @@ fn doctor_refuses_the_window_formats() {
         assert!(output.stdout.is_empty(), "no report body on a usage error");
     }
 }
+
+/// The window `capture` writes and `scan` enforces, read by the command that is
+/// meant to find problems first. Before this check, the first sign that a ledger
+/// no longer matched its window was a `66` in the middle of an audit.
+#[test]
+fn doctor_says_whether_the_ledger_can_still_speak_for_its_window() {
+    let dir = std::env::temp_dir().join(format!("recon_doctor_window_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("cannot create temp dir: {e}"));
+    let ledger = dir.join("captured.jsonl");
+    let ledger_arg = ledger
+        .to_str()
+        .unwrap_or_else(|| panic!("temp path is not utf-8"))
+        .to_owned();
+
+    let captured = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--from-block",
+        "900",
+        "--to-block",
+        "1000",
+        "--out",
+        &ledger_arg,
+    ]);
+    assert_eq!(
+        captured.status.code(),
+        Some(0),
+        "capture failed:\n{}",
+        String::from_utf8_lossy(&captured.stderr)
+    );
+
+    // TOML basic strings treat `\` as an escape, so the config gets the forward
+    // slash form of the same path.
+    let config = config_with("window", &ledger_arg.replace('\\', "/"), "");
+    let config_arg = config
+        .to_str()
+        .unwrap_or_else(|| panic!("temp config is not utf-8"));
+
+    let healthy = run(&["--config", config_arg, "doctor"]);
+    let text = String::from_utf8_lossy(&healthy.stdout).into_owned();
+    assert_eq!(healthy.status.code(), Some(0), "{text}");
+    assert!(text.contains("[ok  ] ledger.window"), "{text}");
+    assert!(text.contains("900..=1000 (4 records)"), "{text}");
+
+    // One record rewritten in place: the record count still matches, the bytes
+    // do not, which is exactly what a bare count could not notice.
+    let original = std::fs::read_to_string(&ledger).unwrap_or_else(|e| panic!("read ledger: {e}"));
+    let edited = original.replacen("\"amount_atomic\":\"10000\"", "\"amount_atomic\":\"1\"", 1);
+    assert_ne!(
+        edited, original,
+        "the capture must record an amount to rewrite"
+    );
+    std::fs::write(&ledger, edited).unwrap_or_else(|e| panic!("write ledger: {e}"));
+
+    let broken = run(&["--config", config_arg, "doctor"]);
+    let text = String::from_utf8_lossy(&broken.stdout).into_owned();
+    assert_eq!(
+        broken.status.code(),
+        Some(2),
+        "an unusable window must block:\n{text}"
+    );
+    assert!(text.contains("[fail] ledger.window"), "{text}");
+    assert!(text.contains("fix: re-run `recon capture`"), "{text}");
+}

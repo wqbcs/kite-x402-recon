@@ -7,6 +7,16 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `recon doctor` reads the window `scan` will read (`ledger.window`). The window work up to now
+  made a captured ledger able to refuse a range it never read, and to refuse a file whose bytes
+  changed; the first sign of either was a `66` in the middle of an audit, which is exactly the
+  class of finding doctor exists to move forward. The check resolves the sidecar beside the
+  configured file ledger and states one of: the window it proves (`ok`), no window at all
+  (`skip` — a gateway ledger and a pre-feature ledger both simply make no claim), or the reason a
+  scan would refuse it (`fail`, with `recon capture` named as the fix): unreadable/unknown version,
+  written for another chain/token/receiver, declaring a different record count, or naming bytes the
+  file no longer has. Reads and compares only — doctor still writes nothing. Raw output:
+  [`docs/evidence/2026-12-17-doctor-window/`](docs/evidence/2026-12-17-doctor-window/).
 - Window `version` 2: the sidecar names the exact bytes it certifies. A record count cannot tell a
   captured ledger from one edited afterwards — rewrite a record, or copy another capture over the
   path that happens to hold as many records, and the count and the declared window both still

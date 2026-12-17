@@ -1,0 +1,68 @@
+{
+  "chain_id": 2368,
+  "checks": [
+    {
+      "detail": "chain 2368 (mock) · ledger docs/evidence/2026-12-17-doctor-window/captured.jsonl · receiver 0x2222222222222222222222222222222222222222 · window 60m",
+      "name": "config",
+      "status": "ok"
+    },
+    {
+      "detail": "mock fixture; nothing to compare with chain.chain_id 2368",
+      "name": "chain.id",
+      "status": "skip"
+    },
+    {
+      "detail": "block 1000 in 0 ms",
+      "name": "chain.tip",
+      "status": "ok"
+    },
+    {
+      "detail": "watch is off: a poll-driven service reconciles when asked, so no two runs have to tile",
+      "name": "window.coverage",
+      "status": "skip"
+    },
+    {
+      "detail": "0x3333333333333333333333333333333333333333 reports 6 decimals, matching config",
+      "name": "token",
+      "status": "ok"
+    },
+    {
+      "detail": "token reports symbol USDT",
+      "name": "token.symbol",
+      "status": "ok"
+    },
+    {
+      "detail": "file:docs/evidence/2026-12-17-doctor-window/captured.jsonl holds 4 records",
+      "name": "ledger",
+      "status": "ok"
+    },
+    {
+      "detail": "the ledger proves 900..=1000 (4 records); `scan` holds it to that window",
+      "name": "ledger.window",
+      "status": "ok"
+    },
+    {
+      "detail": "127.0.0.1:0 is free to bind",
+      "name": "server.bind",
+      "status": "ok"
+    },
+    {
+      "detail": "no token in $RECON_API_TOKEN; loopback bind, unauthenticated by design",
+      "name": "auth",
+      "status": "ok"
+    },
+    {
+      "detail": "push alerts disabled; flips are visible on /api/v1/changes?since=",
+      "name": "alerts",
+      "status": "ok"
+    }
+  ],
+  "exit_code": 0,
+  "mode": "mock",
+  "summary": {
+    "fail": 0,
+    "ok": 9,
+    "skip": 2,
+    "warn": 0
+  }
+}

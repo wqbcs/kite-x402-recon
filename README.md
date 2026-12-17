@@ -168,7 +168,7 @@ the fact and the fix in one pass, without writing anything:
 
 ```text
 $ recon --config recon.example.toml doctor
-recon doctor: mode=mock chain_id=2368 checks=10
+recon doctor: mode=mock chain_id=2368 checks=11
 [ok  ] config     chain 2368 (mock) · ledger fixtures/ledger.jsonl · receiver 0x2222…2222 · window 60m
 [skip] chain.id   mock fixture; nothing to compare with chain.chain_id 2368
 [ok  ] chain.tip  block 1000 in 0 ms
@@ -176,10 +176,11 @@ recon doctor: mode=mock chain_id=2368 checks=10
 [ok  ] token      0x3333…3333 reports 6 decimals, matching config
 [ok  ] token.symbol token reports symbol USDT
 [ok  ] ledger     file:fixtures/ledger.jsonl holds 7 records
+[skip] ledger.window no window beside the ledger: it cannot say which blocks it read, so `scan` only refuses ranges its records contradict
 [ok  ] server.bind 127.0.0.1:8081 is free to bind
 [ok  ] auth       no token in $RECON_API_TOKEN; loopback bind, unauthenticated by design
 [ok  ] alerts     push alerts disabled; flips are visible on /api/v1/changes?since=
-summary: 8 ok, 0 warn, 0 fail, 2 skip (exit 0)
+summary: 9 ok, 0 warn, 0 fail, 2 skip (exit 0)
 ```
 
 That block is the output of running the command in a checkout (`mode=mock` replays the bundled
@@ -189,6 +190,13 @@ RPC instead of being skipped). Only the `server.bind` line depends on what else 
 window per tick, and a window narrower than `refresh_seconds` leaves the blocks between two runs
 searched by neither — a transfer there is not `pending`, it is invisible. `doctor` fails that pair
 (`2`) and names both knobs, instead of leaving it to be discovered by a missing payment.
+
+`ledger.window` reads the sidecar `scan` will read, before the audit runs: a captured ledger whose
+bytes changed, whose record count no longer matches, or whose window was written for another
+chain/token/receiver is the exit `66` a scan would hit — reported here as a `fail` with the
+re-capture named. A ledger with no sidecar is a `skip`, not a finding: a gateway ledger and one
+written before this feature both simply make no claim, and saying so is different from claiming a
+window that cannot be checked.
 
 Exit codes are a CI gate: `0` healthy, `1` warnings only (alerts off, a port already claimed by the
 service you are checking), `2` a check failed — a report from this configuration cannot be trusted

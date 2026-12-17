@@ -431,6 +431,7 @@ configured as, does the chain agree, does the ledger parse, can I serve.
 | `token` | `decimals()` equals `chain.token_decimals` | a different scale (amounts would compare against another number) or a contract without the ERC-20 methods |
 | `token.symbol` | the address is the token you think it is | never fatal: informational, the decimals check already decided |
 | `ledger` | the configured source parses; record count; duplicate claims | unreadable/absent ledger (`fail`); an empty one (`warn`) |
+| `ledger.window` | the window `capture` wrote beside the ledger still describes the file on disk — same chain/token/receiver, same record count, same bytes | a sidecar that cannot be read, was written for another question, declares a different count, or names bytes that are no longer there — each is the `66` a `scan` would hit, found before the audit; `skip` when there is no sidecar (gateway ledger, or one written before this feature) or the ledger is an HTTP endpoint |
 | `server.bind` | the address resolves and can be claimed | unusable address (`fail`); already in use is `warn` — expected beside the live service |
 | `auth` | a token is configured when the bind is not loopback | never: a loopback bind without a token is the documented local mode (`ok`), a non-loopback one is a `warn` |
 | `alerts` | `webhook_url` is set when `server.watch` is on | never: `watch` without a webhook is a `warn`, because flips then surface only on `/api/v1/changes?since=` |
