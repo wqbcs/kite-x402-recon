@@ -797,7 +797,7 @@ async fn audit_settlements(
         Ok(window) => window,
         Err(code) => return code,
     };
-    let records = match capture_ledger_records(
+    let captured = match capture_ledger_records(
         config,
         chain.as_ref(),
         &window,
@@ -808,9 +808,22 @@ async fn audit_settlements(
     )
     .await
     {
-        Ok(records) => records,
+        Ok(captured) => captured,
         Err(code) => return code,
     };
+    let records = captured.records;
+    // A report in a machine format is the whole of stdout: `audit --format csv >
+    // ledger.csv` has to start with the header, and `audit --format json | jq`
+    // has to parse. The text format is read by a person, who benefits from the
+    // line saying what was captured — and the same facts are on stderr either
+    // way, so nothing is lost by leaving stdout to the report.
+    if args.format == OutputFormat::Text {
+        let line = capture_summary_line(config, &window, &captured, &args.ledger);
+        if let Err(e) = write_stdout(&line) {
+            tracing::error!("cannot write to stdout: {e}");
+            return ExitCode::from(74);
+        }
+    }
     let path = args.ledger.to_string_lossy().to_string();
     let ledger = match kite_x402_recon::ledger::build(
         kite_x402_recon::config::LedgerKind::File,
@@ -1030,6 +1043,27 @@ async fn capture_window(
     })
 }
 
+/// What `capture` prints when it is done: one line naming the mode, the blocks,
+/// the receiver and the file, so a shell can `grep` it without reading a report.
+fn capture_summary_line(
+    config: &Config,
+    window: &CaptureWindow,
+    captured: &CapturedLedger,
+    out: &std::path::Path,
+) -> String {
+    format!(
+        "mode={} chain_id={} blocks={}..{} {}receiver={} records={} out={}\n",
+        mode_label(config),
+        config.chain.chain_id,
+        window.from_block,
+        window.to_block,
+        window.note,
+        captured.receiver,
+        captured.records,
+        out.display()
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn capture_ledger(
     config: &Config,
@@ -1046,7 +1080,29 @@ async fn capture_ledger(
         Ok(window) => window,
         Err(code) => return Err(code),
     };
-    capture_ledger_records(config, chain, &window, receiver, chunk_limit, resume, out).await
+    let captured =
+        capture_ledger_records(config, chain, &window, receiver, chunk_limit, resume, out).await?;
+    // `capture` reports on stdout because the ledger is its only product. The
+    // line lives here, not in `capture_ledger_records`, because the same capture
+    // work also feeds `audit`, which decides for itself what its stdout carries.
+    let line = capture_summary_line(config, &window, &captured, out);
+    match write_stdout(&line) {
+        Ok(()) => Ok(captured.records),
+        Err(e) => {
+            tracing::error!("cannot write to stdout: {e}");
+            Err(ExitCode::from(74))
+        }
+    }
+}
+
+/// What a finished capture leaves behind, for a caller that wants to say so on
+/// stdout. `audit` runs the same capture and says nothing: its stdout is the
+/// report it was asked to produce.
+struct CapturedLedger {
+    records: u64,
+    /// The receiver the records were read for, already resolved against the
+    /// configuration, so the caller's summary cannot disagree with the file.
+    receiver: String,
 }
 
 /// Read one already-resolved window into a ledger. Taking the window instead of
@@ -1061,10 +1117,9 @@ async fn capture_ledger_records(
     chunk_limit: Option<usize>,
     resume: bool,
     out: &std::path::Path,
-) -> std::result::Result<u64, ExitCode> {
+) -> std::result::Result<CapturedLedger, ExitCode> {
     let from_block = window.from_block;
     let to_block = window.to_block;
-    let window_note = window.note.clone();
     let receiver = receiver.unwrap_or_else(|| config.reconcile.receiver.clone());
     if let Err(e) = kite_x402_recon::config::validate_address("receiver", &receiver) {
         tracing::error!("{e}");
@@ -1252,17 +1307,6 @@ async fn capture_ledger_records(
         tracing::error!("cannot write {}: {e}", capture::window_path(out).display());
         return Err(ExitCode::from(73));
     }
-    let line = format!(
-        "mode={} chain_id={} blocks={from_block}..{to_block} {window_note}receiver={receiver} records={} out={}\n",
-        mode_label(config),
-        config.chain.chain_id,
-        checkpoint.records,
-        out.display()
-    );
-    if let Err(e) = write_stdout(&line) {
-        tracing::error!("cannot write to stdout: {e}");
-        return Err(ExitCode::from(74));
-    }
     tracing::info!(
         records = checkpoint.records,
         queries = stats.queries,
@@ -1276,7 +1320,10 @@ async fn capture_ledger_records(
         receiver = %receiver,
         "ledger captured"
     );
-    Ok(checkpoint.records as u64)
+    Ok(CapturedLedger {
+        records: checkpoint.records as u64,
+        receiver,
+    })
 }
 
 /// Reads the checkpoint beside a capture's output file.

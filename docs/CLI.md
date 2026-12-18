@@ -64,6 +64,13 @@ The range is not paged: one `eth_getLogs` per record search, so a public endpoin
 limit still applies. `capture` splits wide ranges and checkpoints between pieces; `scan` has no such
 cursor, and naming ranges wider than the endpoint allows is a `69`, not a silent partial answer.
 
+`audit` writes the window beside the ledger it captured, the same claim `capture` makes, so `doctor`
+and a later `scan` can hold that file to the blocks this run actually read. Its stdout carries one
+format only: `--format text` opens with the capture line (`mode=… blocks=… records=… out=…`) and then
+the report, while `json`, `markdown` and `csv` print the report alone — `recon audit --format csv >
+ledger.csv` starts with the header and `recon audit --format json | jq` parses. The same facts are on
+stderr for every format.
+
 Alignment is on by default (`reconcile.align_window = true`, `RECON_ALIGN_WINDOW=true`) and the
 served HTTP report uses the same setting, so a CLI run and a `/api/v1/reconcile` call answer the
 same question about the same period. It makes the searched range and the audit window describe

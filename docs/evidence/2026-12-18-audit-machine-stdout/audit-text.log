@@ -1,0 +1,4 @@
+2026-12-18T05:06:31.489936Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-18T05:06:31.523557Z  INFO recon: ledger captured records=4 queries=1 splits=0 path=docs/evidence/2026-12-18-audit-machine-stdout/audit.jsonl from_block=990 to_block=1000 start_block=990 receiver=0x2222222222222222222222222222222222222222
+2026-12-18T05:06:31.523762Z  INFO recon: auditing the window just captured from_block=990 to_block=1000 records=4
+2026-12-18T05:06:31.524582Z  INFO recon: scan finished total=4 matched=2 pending=2 mismatched=0 failed=0 orphans=0 exit_code=0

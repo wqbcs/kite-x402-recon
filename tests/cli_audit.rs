@@ -45,16 +45,22 @@ fn audit_captures_the_window_it_judges() {
     assert!(output.status.success(), "audit exited non-zero");
     let stdout = String::from_utf8_lossy(&output.stdout);
 
-    // The capture half still reports what it read, on one line, before the report.
-    let first = stdout.lines().next().unwrap_or_default();
-    assert!(first.starts_with("mode=mock"), "capture line was: {first}");
+    // A JSON run prints JSON and nothing else: the capture's own summary belongs
+    // to the text format, because `audit --format json | jq` has to parse.
+    let report: serde_json::Value = match serde_json::from_str(stdout.trim()) {
+        Ok(report) => report,
+        Err(e) => panic!("audit --format json did not print one document ({e}): {stdout}"),
+    };
+    // The capture wrote the claim beside the ledger it wrote, so a later `scan`
+    // or `doctor` can hold this file to the blocks this run read.
     assert!(
-        first.contains("blocks=0..1000"),
-        "capture line was: {first}"
+        Path::new(&ledger)
+            .with_extension("jsonl.window.json")
+            .exists()
+            || Path::new(&format!("{ledger}.window.json")).exists(),
+        "audit did not record the window it captured"
     );
-    assert!(first.contains("records=4"), "capture line was: {first}");
 
-    let report = report_from(&stdout);
     // The judged range is the captured range: the fixture lookback (2000) is
     // wider than the tip (1000), so capture starts at block 0 while the report
     // starts at block 1 — the lowest block an audit may name.
@@ -69,6 +75,70 @@ fn audit_captures_the_window_it_judges() {
     assert_eq!(report["summary"]["pending"], 2);
     assert_eq!(report["summary"]["mismatched"], 0);
 
+    std::fs::remove_file(&ledger).ok();
+}
+
+#[test]
+fn a_machine_format_is_the_whole_of_stdout() {
+    let ledger = ledger_path("machine");
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "audit",
+        "--ledger",
+        &ledger,
+        "--from-block",
+        "990",
+        "--to-block",
+        "1000",
+        "--format",
+        "csv",
+    ]);
+    assert!(output.status.success(), "audit exited non-zero");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout.lines().next().unwrap_or_default(),
+        "kind,id,outcome,pay_to,payer,amount_atomic,tx_hash,block_number,confirmations,recovered_by,reason",
+        "a CSV run must start with the header, not with a progress line"
+    );
+    assert!(
+        !stdout.contains("mode=mock"),
+        "the capture summary leaked into the CSV: {stdout}"
+    );
+    std::fs::remove_file(&ledger).ok();
+}
+
+#[test]
+fn the_text_format_names_the_capture_before_the_report() {
+    let ledger = ledger_path("text");
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "audit",
+        "--ledger",
+        &ledger,
+        "--from-block",
+        "990",
+        "--to-block",
+        "1000",
+        "--format",
+        "text",
+    ]);
+    assert!(output.status.success(), "audit exited non-zero");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first = stdout.lines().next().unwrap_or_default();
+    assert!(
+        first.starts_with("mode=mock chain_id=2368 blocks=990..1000"),
+        "the text report should open with what was captured: {first}"
+    );
+    assert!(
+        first.ends_with(&format!("out={ledger}")),
+        "the line names the file it wrote: {first}"
+    );
+    assert!(
+        stdout.contains("search=990..1000"),
+        "the report must follow the capture line: {stdout}"
+    );
     std::fs::remove_file(&ledger).ok();
 }
 
@@ -90,15 +160,10 @@ fn an_explicit_range_is_both_captured_and_judged() {
     ]);
     assert!(output.status.success(), "audit exited non-zero");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let first = stdout.lines().next().unwrap_or_default();
-    assert!(
-        first.contains("blocks=500..999"),
-        "the capture must read the range the caller named: {first}"
-    );
 
     let report = report_from(&stdout);
-    // The report must name the same blocks the capture line just named. A scan
-    // against a lookback would have said 1..1000 here.
+    // The report must name the same blocks the caller named. A scan against a
+    // lookback would have said 1..1000 here.
     assert_eq!(report["search"]["from_block"], 500);
     assert_eq!(report["search"]["to_block"], 999);
     assert_eq!(report["search"]["lookback_blocks"], 499);

@@ -1,0 +1,2 @@
+2026-12-18T05:06:31.803944Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-18T05:06:31.822828Z  INFO recon: doctor finished ok=9 warn=0 fail=0 skip=2 exit_code=0

@@ -332,6 +332,13 @@ All notable changes to this project are documented here. Format follows
 
 ### Changed
 
+- `recon audit` printed the capture line (`mode=… records=… out=…`) on stdout in front of every
+  format, so `audit --format csv > ledger.csv` began with a line that is not the CSV header and
+  `audit --format json | jq` did not parse. The line now belongs to `--format text` — the format a
+  person reads — while `json`, `markdown` and `csv` print the report alone; `--out` behaves as
+  before and the same facts stay on stderr. The summary moved out of the shared capture routine
+  (`capture` and `audit` both call it) so each command decides what its stdout carries, and `audit`
+  keeps writing the window beside the ledger it captured.
 - `recon inspect` and `GET /api/v1/records/{transaction}` now answer `unknown` when two or more
   ledger records claim the asked transaction, with a reason naming every claimant, instead of
   returning the first claim as `matched`. The question these surfaces answer is which invoice the
