@@ -589,6 +589,10 @@ receipt normalisation, `capture → scan` round trip, bearer auth, JSON shape, e
   project's wallet).
 - **`capture` is not a settlement service**: it never signs, never retries, and its `observed_at`
   is capture time, not payment time.
+- **`serve` checks the ledger once, at startup**: the capture preflight runs before the port is
+  bound, so a stopped capture or an edited file is refused there. Swapping the file under a running
+  process is outside that check — the ledger source is resolved once, and the report is computed
+  from what was resolved.
 
 ## License
 
