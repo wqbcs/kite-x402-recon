@@ -224,6 +224,19 @@ RECON_WEBHOOK_URL=https://hooks.example.com/services/T000 RECON_REFRESH_SECONDS=
 Stops on Ctrl-C / SIGTERM with a graceful shutdown. With `--watch` the scheduler is cancelled first
 and a run already in flight is allowed to finish, so the exit never truncates a report.
 
+**`serve` refuses a ledger `scan` refuses, before it binds a port.** The four states `scan` answers
+`66` for — a capture that stopped on a full page (the `<out>.checkpoint.json` is still there), a
+ledger whose bytes changed after its capture, a sidecar written for another chain/token/receiver,
+and a file holding fewer records than its window declares — used to be a CLI verdict only: the same
+file served a normal report over HTTP, where a dashboard polls it, `/api/v1/changes` diffs it and
+the webhook alerts on it. Both commands now call one `capture_preflight`, so the states have a
+single definition; `serve` runs it after reading the ledger and before metrics or the listener, and
+exits `66` with nothing on stdout and the same message (`never finished`, `--resume`, `not the file
+its window was written for`) `scan` prints. A ledger with no sidecar keeps the permissive path, so a
+gateway file or a pre-feature capture still serves. The *window* itself is not inherited: each pass
+resolves its own search, and `proven_window` remains a `scan` field — the preflight only decides
+whether the file may be served at all.
+
 With `--watch`, each scheduled pass is compared with the one before it. When the new
 `search.from_block` starts past `previous_to_block + 1`, the blocks in between were audited by
 neither; the report then carries `coverage`:
@@ -316,7 +329,9 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   reader needs. The terminal renderer prints the same sentence as `proven=900..=1000 (4 records)`.
   A ledger without a sidecar keeps its old bytes (no field): absent means "no claim was made", not
   "a claim was checked and found false" — the latter is the `66` above, which prints no report at
-  all. `serve` and `audit` never read a sidecar, so their reports never grow the field.
+  all. `audit` never reads a sidecar and `serve` reads it only as the preflight below, so neither
+  report grows the field: a capture window is a fact about the file, not a claim about the range each
+  serve pass resolves for itself.
 - **The sidecar names the bytes it certifies.** A record count says how many records there were,
   not which file they were in: rewriting one record, or copying another capture over the path that
   happens to hold as many records, leaves the count and the declared window intact while changing
@@ -438,7 +453,7 @@ configured as, does the chain agree, does the ledger parse, can I serve.
 | `token` | `decimals()` equals `chain.token_decimals` | a different scale (amounts would compare against another number) or a contract without the ERC-20 methods |
 | `token.symbol` | the address is the token you think it is | never fatal: informational, the decimals check already decided |
 | `ledger` | the configured source parses; record count; duplicate claims | unreadable/absent ledger (`fail`); an empty one (`warn`) |
-| `ledger.window` | the window `capture` wrote beside the ledger still describes the file on disk — same chain/token/receiver, same record count, same bytes | a sidecar that cannot be read, was written for another question, declares a different count, or names bytes that are no longer there — each is the `66` a `scan` would hit, found before the audit; `skip` when there is no sidecar (gateway ledger, or one written before this feature) or the ledger is an HTTP endpoint |
+| `ledger.window` | the window `capture` wrote beside the ledger still describes the file on disk — same chain/token/receiver, same record count, same bytes — and no `<path>.checkpoint.json` sits beside it | a sidecar that cannot be read, was written for another question, declares a different count, or names bytes that are no longer there — each is the `66` a `scan` would hit, found before the audit; a checkpoint is the capture's own record that it stopped, so the file is a prefix of a window (the fix names `--resume`); `skip` when there is no sidecar *and* no checkpoint (gateway ledger, or one written before this feature) or the ledger is an HTTP endpoint |
 | `server.bind` | the address resolves and can be claimed | unusable address (`fail`); already in use is `warn` — expected beside the live service |
 | `auth` | a token is configured when the bind is not loopback | never: a loopback bind without a token is the documented local mode (`ok`), a non-loopback one is a `warn` |
 | `alerts` | `webhook_url` is set when `server.watch` is on | never: `watch` without a webhook is a `warn`, because flips then surface only on `/api/v1/changes?since=` |
@@ -500,7 +515,7 @@ are part of the document.
 | 0 | Clean: no class selected through `--fail-on` is present (pending is allowed unless asked for). |
 | 1 | At least one selected finding class is present: `differences` (`mismatched`/`failed`), `orphans` or `unknown`; for `doctor`, warnings only (advisory, nothing failed). |
 | 2 | `pending` is selected (`--strict` or `--fail-on pending`) and at least one record is still pending; for `inspect`, one of the asked records is `pending` or `unknown`; for `doctor`, at least one check failed. |
-| 66 | `inspect`: the ledger does not carry one of the asked transactions (no input); `capture`: one block alone filled the query page, so the range cannot be proven complete; `scan`: the ledger's window does not cover the requested blocks, the ledger is no longer the file that window was written for, or the sidecar/ledger pair cannot be trusted, so nothing may be judged; `verify`: the file carries no usable fingerprint, so nothing can be proven about it. |
+| 66 | `inspect`: the ledger does not carry one of the asked transactions (no input); `capture`: one block alone filled the query page, so the range cannot be proven complete; `scan`: the ledger's window does not cover the requested blocks, the ledger is no longer the file that window was written for, or the sidecar/ledger pair cannot be trusted, so nothing may be judged; `serve`: the same four states, refused before the port is bound, because serving them would publish a report no audit may print; `verify`: the file carries no usable fingerprint, so nothing can be proven about it. |
 | 69 | Chain/RPC failure. |
 | 70 | Internal failure (serialisation, server crash). |
 | 71 | Cannot bind the API address. |

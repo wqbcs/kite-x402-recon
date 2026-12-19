@@ -332,6 +332,25 @@ All notable changes to this project are documented here. Format follows
 
 ### Changed
 
+- `serve` now refuses the ledger states `scan` refuses instead of serving reports over them. A
+  capture that stopped on a full page, a ledger edited after the fact, a sidecar written for another
+  chain/token/receiver and a file holding fewer records than its window declares were all `66` on
+  the CLI and a normal report on HTTP — the same file, the same evidence, two readers, opposite
+  conclusions, and HTTP is the reader that is polled by dashboards and consumed by `/api/v1/changes`
+  and the webhook alert. The capture preflight moved out of `scan` into one function
+  (`capture_preflight`) that resolves the very same window, and `serve` runs it after reading the
+  ledger and before binding a port: four refusals, `66`, nothing printed, a message naming the fix.
+  `proven_window` stays CLI-only on purpose — a capture window is a fact about the file, not a claim
+  about the search each serve pass resolves for itself — so `serve` still does not inherit the
+  window, only its verdict. Three CLI tests (unfinished capture, edited bytes, and a certified
+  ledger that must still serve). Raw output:
+  [`docs/evidence/2026-12-19-serve-preflight/`](docs/evidence/2026-12-19-serve-preflight/).
+- `recon doctor`'s `ledger.window` no longer answers `skip` beside a capture that stopped. It looked
+  for a sidecar, found none (a stopped capture writes none) and reported "no window beside the
+  ledger" — the same file `scan` and `serve` refuse with `66`. That made doctor the third reader
+  disagreeing with the other two about one file. A `<path>.checkpoint.json` beside the ledger is now
+  checked before the sidecar and reported as `fail`: the file is a prefix of a window, and the fix
+  names `capture --resume`. Nothing else about the check moved — an unclaimed file still `skip`s.
 - `recon audit` printed the capture line (`mode=… records=… out=…`) on stdout in front of every
   format, so `audit --format csv > ledger.csv` began with a line that is not the CSV header and
   `audit --format json | jq` did not parse. The line now belongs to `--format text` — the format a

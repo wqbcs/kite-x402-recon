@@ -1,0 +1,4 @@
+[2m2026-12-19T03:35:22.618796Z[0m [32m INFO[0m [2mrecon[0m[2m:[0m configuration loaded [3mmode[0m[2m=[0m"mock" [3mchain_id[0m[2m=[0m2368 [3mledger[0m[2m=[0mfile
+[2m2026-12-19T03:35:22.622216Z[0m [32m INFO[0m [2mrecon[0m[2m:[0m the ledger states the window it proved complete [3mpath[0m[2m=[0mdocs/evidence/2026-12-19-serve-preflight\served.jsonl.window.json [3mfrom_block[0m[2m=[0m900 [3mto_block[0m[2m=[0m1000 [3mrecords[0m[2m=[0m4
+[2m2026-12-19T03:35:22.637548Z[0m [33m WARN[0m [2mrecon[0m[2m:[0m api token is not set; mount this only on loopback or behind your own auth
+[2m2026-12-19T03:35:22.638266Z[0m [32m INFO[0m [2mrecon[0m[2m:[0m serving read-only API [3maddr[0m[2m=[0m127.0.0.1:0 [3mmode[0m[2m=[0m"mock"

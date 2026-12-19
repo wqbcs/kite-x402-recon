@@ -1,0 +1,21 @@
+[chain]
+mode = "mock"
+chain_id = 2368
+token_address = "0x3333333333333333333333333333333333333333"
+token_decimals = 6
+
+[ledger]
+kind = "file"
+path = "docs/evidence/2026-12-19-serve-preflight/served.jsonl"
+
+[reconcile]
+receiver = "0x2222222222222222222222222222222222222222"
+window_minutes = 60
+search_lookback_blocks = 2000
+align_window = true
+
+[server]
+bind = "127.0.0.1:0"
+
+[mock]
+fixture = "fixtures/chain_mock.json"

@@ -1,0 +1,9 @@
+2026-12-19T03:27:56.732050Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-19T03:27:56.737732Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=900 to_block=1000 limit=2
+2026-12-19T03:27:56.751167Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=951 to_block=1000 limit=2
+2026-12-19T03:27:56.789576Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=976 to_block=1000 limit=2
+2026-12-19T03:27:56.803514Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=989 to_block=1000 limit=2
+2026-12-19T03:27:56.819723Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=995 to_block=1000 limit=2
+2026-12-19T03:27:56.819778Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=995 to_block=997 limit=2
+2026-12-19T03:27:56.819789Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=995 to_block=996 limit=2
+2026-12-19T03:27:56.819828Z ERROR recon: capture cannot be complete: block 995 alone returned 2 transfers, its query limit; raise --chunk-limit or capture that block by a narrower filter

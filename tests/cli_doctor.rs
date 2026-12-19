@@ -264,3 +264,62 @@ fn doctor_says_whether_the_ledger_can_still_speak_for_its_window() {
     assert!(text.contains("[fail] ledger.window"), "{text}");
     assert!(text.contains("fix: re-run `recon capture`"), "{text}");
 }
+
+/// A capture that stopped writes no window, so a reader that only looked for a
+/// sidecar would call the file "unclaimed" and skip it — while `scan` and `serve`
+/// refuse the same file with `66`. The checkpoint is the capture's own record
+/// that it stopped, and doctor must report the refusal, with the resume that
+/// clears it, rather than a skip beside a file no other reader will judge.
+#[test]
+fn a_stopped_capture_is_a_failure_that_names_the_resume() {
+    let dir = std::env::temp_dir().join(format!("recon_doctor_stopped_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("cannot create temp dir: {e}"));
+    let ledger = dir.join("partial.jsonl");
+    let ledger_arg = ledger
+        .to_str()
+        .unwrap_or_else(|| panic!("temp path is not utf-8"))
+        .to_owned();
+
+    // One page holds a single block, so the capture stops at the second one and
+    // keeps its checkpoint.
+    let captured = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--from-block",
+        "900",
+        "--to-block",
+        "1000",
+        "--chunk-limit",
+        "2",
+        "--out",
+        &ledger_arg,
+    ]);
+    assert_eq!(
+        captured.status.code(),
+        Some(66),
+        "the capture had to stop to leave a checkpoint:\n{}",
+        String::from_utf8_lossy(&captured.stderr)
+    );
+    let checkpoint = format!("{ledger_arg}.checkpoint.json");
+    assert!(
+        std::path::Path::new(&checkpoint).exists(),
+        "no checkpoint beside the stopped capture"
+    );
+
+    let config = config_with("stopped", &ledger_arg.replace('\\', "/"), "");
+    let config_arg = config
+        .to_str()
+        .unwrap_or_else(|| panic!("temp config is not utf-8"));
+
+    let output = run(&["--config", config_arg, "doctor"]);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "a stopped capture must block:\n{text}"
+    );
+    assert!(text.contains("[fail] ledger.window"), "{text}");
+    assert!(text.contains("prefix of a window"), "{text}");
+    assert!(text.contains("--resume"), "{text}");
+}

@@ -1,0 +1,2 @@
+2026-12-19T03:35:12.520465Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-19T03:35:12.521678Z ERROR recon: the capture that wrote this ledger never finished; resume it with `capture --resume --out …`, or capture the window again, before judging it path=docs/evidence/2026-12-19-serve-preflight/partial.jsonl checkpoint=docs/evidence/2026-12-19-serve-preflight\partial.jsonl.checkpoint.json

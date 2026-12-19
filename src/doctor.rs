@@ -462,6 +462,12 @@ pub enum WindowProbe {
     /// and ledgers written before this feature have none — but it also means the
     /// file cannot say which blocks it read.
     Unclaimed,
+    /// A capture's own record that it stopped: `<path>.checkpoint.json` is still
+    /// beside a ledger that has no window. The file is a prefix of one, so no
+    /// reader may judge it; `scan` and `serve` both refuse `66` before looking at
+    /// any sidecar, and doctor must not answer `skip` here — an unclaimed file and
+    /// a known-incomplete one are different questions.
+    Stopped,
     /// A sidecar that is there and cannot be used at all; the reason is
     /// [`crate::capture::read_window`]'s own.
     Unreadable(String),
@@ -487,6 +493,12 @@ impl WindowProbe {
         let Some(path) = path else {
             return Self::NotAFile;
         };
+        // The checkpoint is checked first, and before the sidecar: a capture that
+        // stopped writes no window, so "no sidecar" would otherwise read as
+        // `Unclaimed` (a skip) beside a file every other reader refuses.
+        if crate::capture::checkpoint_path(path).exists() {
+            return Self::Stopped;
+        }
         let window = match crate::capture::read_window(path) {
             Ok(Some(window)) => window,
             Ok(None) => return Self::Unclaimed,
@@ -530,6 +542,11 @@ fn window_check(probe: &WindowProbe) -> Check {
         WindowProbe::Unclaimed => Check::skip(
             "ledger.window",
             "no window beside the ledger: it cannot say which blocks it read, so `scan` only refuses ranges its records contradict",
+        ),
+        WindowProbe::Stopped => Check::fail(
+            "ledger.window",
+            "the capture beside this ledger stopped before the end of its range: the file is a prefix of a window, not a window",
+            "resume it with `recon capture --resume --out <ledger>`, or `recon capture` the window again: `scan` and `serve` refuse this file with exit 66",
         ),
         WindowProbe::Unreadable(reason) => Check::fail(
             "ledger.window",
@@ -849,6 +866,7 @@ mod tests {
                 Status::Fail,
             ),
             (WindowProbe::Edited, Status::Fail),
+            (WindowProbe::Stopped, Status::Fail),
         ] {
             let check = window_check(&probe);
             assert_eq!(check.status, want, "{probe:?}");
@@ -858,6 +876,16 @@ mod tests {
                 "{probe:?} names no action: {fix}"
             );
         }
+
+        // A stopped capture is not "unclaimed": it is a known-incomplete file,
+        // and answering `skip` would be the one reader disagreeing with `scan`
+        // and `serve`, which both refuse it.
+        let stopped = window_check(&WindowProbe::Stopped);
+        assert!(stopped
+            .fix
+            .as_deref()
+            .unwrap_or_default()
+            .contains("--resume"));
 
         // "Nobody claimed anything" is not a failure: a gateway ledger and a
         // pre-feature ledger are both unclaimed, and a skip never votes.

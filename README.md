@@ -37,7 +37,7 @@ re-submitting settlements, no writing to a chain.
 | `recon capture` | Rebuild a ledger file from the token transfers a block range contains (recovery path). |
 | `recon audit` | Capture a block range and judge that ledger against exactly those blocks, in one command (`--ledger` is written and then read): the report cannot name a different window than the one that was captured. Stdout carries one format only — `--format text` opens with the capture line, `json`/`markdown`/`csv` print the report alone, so `--format csv > ledger.csv` starts with the header and `--format json \| jq` parses. `--from-gap <report>` takes the range from a `serve --watch` report's `coverage`, so the hole it named gets closed without a number being retyped. |
 | `recon verify` | Recompute a report's fingerprint from the file alone and compare it with the one it carries: `0` unchanged, `1` edited, `66` no usable digest. Reads no config and no chain. |
-| `recon serve` | Expose the same report over a small read-only HTTP API (`/healthz`, `/api/v1/reconcile`). |
+| `recon serve` | Expose the same report over a small read-only HTTP API (`/healthz`, `/api/v1/reconcile`). Refuses the ledger states `scan` refuses — unfinished capture, edited bytes, foreign or short window — with the same `66`, before binding a port. |
 
 Per record outcome:
 
@@ -191,12 +191,13 @@ window per tick, and a window narrower than `refresh_seconds` leaves the blocks 
 searched by neither — a transfer there is not `pending`, it is invisible. `doctor` fails that pair
 (`2`) and names both knobs, instead of leaving it to be discovered by a missing payment.
 
-`ledger.window` reads the sidecar `scan` will read, before the audit runs: a captured ledger whose
-bytes changed, whose record count no longer matches, or whose window was written for another
-chain/token/receiver is the exit `66` a scan would hit — reported here as a `fail` with the
-re-capture named. A ledger with no sidecar is a `skip`, not a finding: a gateway ledger and one
-written before this feature both simply make no claim, and saying so is different from claiming a
-window that cannot be checked.
+`ledger.window` reads the sidecar `scan` and `serve` will read, before the audit runs: a captured
+ledger whose bytes changed, whose record count no longer matches, or whose window was written for
+another chain/token/receiver is the exit `66` a scan would hit — reported here as a `fail` with the
+re-capture named. A `<path>.checkpoint.json` beside the ledger is a `fail` too, with `--resume` as
+the fix: the capture stopped, the file is a prefix of a window, and every other reader refuses it. A
+ledger with neither is a `skip`, not a finding: a gateway ledger and one written before this feature
+both simply make no claim, and saying so is different from claiming a window that cannot be checked.
 
 Exit codes are a CI gate: `0` healthy, `1` warnings only (alerts off, a port already claimed by the
 service you are checking), `2` a check failed — a report from this configuration cannot be trusted
@@ -287,6 +288,14 @@ Two things to know:
   [`docs/evidence/2026-12-13-unfinished-capture/`](docs/evidence/2026-12-13-unfinished-capture/),
   [`docs/evidence/2026-12-14-proven-window/`](docs/evidence/2026-12-14-proven-window/) and
   [`docs/evidence/2026-12-16-window-digest/`](docs/evidence/2026-12-16-window-digest/).
+- **The verdict is the same over HTTP.** `serve` runs the same capture preflight `scan` does, after
+  reading the ledger and before it binds the port: a stopped capture, a ledger edited after its
+  capture, a sidecar written for another chain/token/receiver and a file shorter than its window
+  declares are `66` with nothing on stdout, exactly as on the CLI. Without it the same file answered
+  `/api/v1/reconcile` with a normal report — the surface a dashboard polls and the webhook alerts
+  from. The window itself is still not inherited: each pass resolves its own range, so
+  `proven_window` remains a `scan` field, and a ledger with no sidecar serves as before. Raw output:
+  [`docs/evidence/2026-12-19-serve-preflight/`](docs/evidence/2026-12-19-serve-preflight/).
 - **The range can be derived from the audit window**: `capture --window-minutes 1440` samples the
   chain's actual block time (tip vs. up to 1000 blocks back) and rounds the block count up, so the
   range is never short. On Kite testnet that measured ~886 s/block on 2026-11-23 — a fixed
@@ -518,7 +527,7 @@ See [`docs/API.md`](docs/API.md) for the full contract.
 | 0 | No selected finding class (pending is allowed unless asked for). |
 | 1 | A selected finding class is present: `differences` (`mismatched`/`failed`, the default), `orphans`, `unknown` or `duplicates`. |
 | 2 | `pending` is selected (`--strict` or `--fail-on pending`) and something is still pending; for `inspect`, one of the asked records is `pending` or `unknown`. |
-| 66 | `inspect`: the ledger does not carry one of the asked transactions; `capture`: one block alone filled the page; `scan`: the ledger's window does not cover the requested blocks, or cannot be trusted; `verify`: the file carries no usable fingerprint. |
+| 66 | `inspect`: the ledger does not carry one of the asked transactions; `capture`: one block alone filled the page; `scan`/`serve`: the ledger's window does not cover the requested blocks, or cannot be trusted (serve checks before it binds); `verify`: the file carries no usable fingerprint. |
 | 69/70/71/73/74/78 | Chain error / internal / bind / write / read-or-stdout / config (sysexits-style). |
 
 `scan --fail-on <classes>` chooses which findings turn red, so a CI job can gate on money

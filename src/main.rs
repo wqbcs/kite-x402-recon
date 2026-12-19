@@ -483,6 +483,115 @@ fn window_from(at_block: Option<u64>, from_block: Option<u64>, to_block: Option<
     }
 }
 
+/// The evidence a file ledger carries beside it, read before anything is judged.
+///
+/// `scan` and `serve` read the same file for the same reason: a report saying
+/// "no transfer in these blocks" is only true of blocks somebody actually read.
+/// So both refuse the same four states, and neither may decide to look later:
+/// a capture that stopped before the end of its range (a checkpoint beside the
+/// file), a window written for another chain/token/receiver, a file shorter than
+/// the window it declares, and a file whose bytes changed after its capture.
+///
+/// `Ok(None)` is a ledger that makes no claim at all — a gateway ledger, or a
+/// file written before the window feature. Nothing to prove is not the same as a
+/// false proof, and both commands keep the permissive path for it.
+fn capture_preflight(
+    config: &Config,
+) -> std::result::Result<Option<capture::LedgerWindow>, ExitCode> {
+    if config.ledger.kind != kite_x402_recon::config::LedgerKind::File {
+        return Ok(None);
+    }
+    let path = std::path::Path::new(&config.ledger.path);
+    // A checkpoint beside the ledger is the capture's own statement that it
+    // stopped before the end of its range. The records there are a prefix, not a
+    // window: judging them would answer a question about blocks the capture never
+    // reached, and `--resume` (not a judgement) is what makes the prefix whole,
+    // so it is named in the error rather than guessed at.
+    let checkpoint = capture::checkpoint_path(path);
+    if checkpoint.exists() {
+        tracing::error!(
+            path = %path.display(),
+            checkpoint = %checkpoint.display(),
+            "the capture that wrote this ledger never finished; resume it with `capture \
+             --resume --out …`, or capture the window again, before judging it"
+        );
+        return Err(ExitCode::from(66));
+    }
+    let window = match capture::read_window(path) {
+        Ok(Some(window)) => window,
+        Ok(None) => return Ok(None),
+        Err(e) => {
+            tracing::error!("cannot use the ledger's window: {e}");
+            return Err(ExitCode::from(66));
+        }
+    };
+    if !window.describes(
+        config.chain.chain_id,
+        &config.chain.token_address,
+        &config.reconcile.receiver,
+    ) {
+        tracing::error!(
+            path = %capture::window_path(path).display(),
+            chain_id = window.chain_id,
+            from_block = window.from_block,
+            to_block = window.to_block,
+            "the ledger's window proves a different chain, token or receiver than this \
+             configuration asks about"
+        );
+        return Err(ExitCode::from(66));
+    }
+    tracing::info!(
+        path = %capture::window_path(path).display(),
+        from_block = window.from_block,
+        to_block = window.to_block,
+        records = window.records,
+        "the ledger states the window it proved complete"
+    );
+    // The sidecar says how many records it wrote. A ledger shorter than that was
+    // cut or rewritten after the capture, so the window it still declares is
+    // wider than the evidence it carries.
+    match capture::count_records(path) {
+        Ok(records) if records == window.records => {}
+        Ok(records) => {
+            tracing::error!(
+                path = %path.display(),
+                declared = window.records,
+                actual = records,
+                "the ledger holds fewer records than its window declares, so the capture did not \
+                 finish into this file"
+            );
+            return Err(ExitCode::from(66));
+        }
+        Err(e) => {
+            tracing::error!("cannot use the ledger's window: {e}");
+            return Err(ExitCode::from(66));
+        }
+    }
+    // The count says how many records there were; the digest says which file they
+    // were. A ledger edited after its capture keeps the count while the window it
+    // still declares covers blocks the file no longer holds.
+    match capture::ledger_matches(path, &window) {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::error!(
+                path = %path.display(),
+                window = %capture::window_path(path).display(),
+                "the ledger is not the file its window was written for: the bytes changed after \
+                 the capture, so the declared window {from_block}..={to_block} no longer speaks \
+                 for what this file holds",
+                from_block = window.from_block,
+                to_block = window.to_block
+            );
+            return Err(ExitCode::from(66));
+        }
+        Err(e) => {
+            tracing::error!("cannot use the ledger's window: {e}");
+            return Err(ExitCode::from(66));
+        }
+    }
+    Ok(Some(window))
+}
+
 async fn scan(
     config: &Config,
     chain: std::sync::Arc<dyn ChainClient + Send + Sync>,
@@ -508,102 +617,18 @@ async fn scan(
     // A captured ledger carries the window it proved complete. Read it before
     // any range resolution, so a wider search window is refused with the sidecar
     // as evidence instead of being printed as if those blocks had been watched.
-    if config.ledger.kind == kite_x402_recon::config::LedgerKind::File {
-        let path = std::path::Path::new(&config.ledger.path);
-        // A checkpoint beside the ledger is the capture's own statement that it
-        // stopped before the end of its range. The records there are a prefix,
-        // not a window: judging them would answer a question about blocks the
-        // capture never reached, and `--resume` (not `scan`) is what makes the
-        // prefix whole, so it is named in the error rather than guessed at.
-        let checkpoint = capture::checkpoint_path(path);
-        if checkpoint.exists() {
-            tracing::error!(
-                path = %path.display(),
-                checkpoint = %checkpoint.display(),
-                "the capture that wrote this ledger never finished; resume it with `capture \
-                 --resume --out …`, or capture the window again, before judging it"
-            );
-            return ExitCode::from(66);
+    // The same preflight runs in `serve`, because a guard only one reader applies
+    // is a guard the other readers launder.
+    match capture_preflight(config) {
+        Ok(Some(window)) => {
+            reconciler = reconciler.with_proven_window(kite_x402_recon::model::ProvenWindow {
+                from_block: window.from_block,
+                to_block: window.to_block,
+                records: window.records as u64,
+            });
         }
-        match capture::read_window(path) {
-            Ok(Some(window)) => {
-                if !window.describes(
-                    config.chain.chain_id,
-                    &config.chain.token_address,
-                    &config.reconcile.receiver,
-                ) {
-                    tracing::error!(
-                        path = %capture::window_path(path).display(),
-                        chain_id = window.chain_id,
-                        from_block = window.from_block,
-                        to_block = window.to_block,
-                        "the ledger's window proves a different chain, token or receiver than this \
-                         configuration asks about"
-                    );
-                    return ExitCode::from(66);
-                }
-                tracing::info!(
-                    path = %capture::window_path(path).display(),
-                    from_block = window.from_block,
-                    to_block = window.to_block,
-                    records = window.records,
-                    "the ledger states the window it proved complete"
-                );
-                // The sidecar says how many records it wrote. A ledger shorter
-                // than that was cut or rewritten after the capture, so the
-                // window it still declares is wider than the evidence it carries.
-                match capture::count_records(path) {
-                    Ok(records) if records == window.records => {}
-                    Ok(records) => {
-                        tracing::error!(
-                            path = %path.display(),
-                            declared = window.records,
-                            actual = records,
-                            "the ledger holds fewer records than its window declares, so the \
-                             capture did not finish into this file"
-                        );
-                        return ExitCode::from(66);
-                    }
-                    Err(e) => {
-                        tracing::error!("cannot use the ledger's window: {e}");
-                        return ExitCode::from(66);
-                    }
-                }
-                // The count says how many records there were; the digest says
-                // which file they were. A ledger edited after its capture keeps
-                // the count while the window it still declares covers blocks
-                // the file no longer holds.
-                match capture::ledger_matches(path, &window) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        tracing::error!(
-                            path = %path.display(),
-                            window = %capture::window_path(path).display(),
-                            "the ledger is not the file its window was written for: the bytes \
-                             changed after the capture, so the declared window {from_block}..={to_block} \
-                             no longer speaks for what this file holds",
-                            from_block = window.from_block,
-                            to_block = window.to_block
-                        );
-                        return ExitCode::from(66);
-                    }
-                    Err(e) => {
-                        tracing::error!("cannot use the ledger's window: {e}");
-                        return ExitCode::from(66);
-                    }
-                }
-                reconciler = reconciler.with_proven_window(kite_x402_recon::model::ProvenWindow {
-                    from_block: window.from_block,
-                    to_block: window.to_block,
-                    records: window.records as u64,
-                });
-            }
-            Ok(None) => {}
-            Err(e) => {
-                tracing::error!("cannot use the ledger's window: {e}");
-                return ExitCode::from(66);
-            }
-        }
+        Ok(None) => {}
+        Err(code) => return code,
     }
     match window {
         WindowArg::BlockRange(from, to) => {
@@ -1715,6 +1740,19 @@ async fn serve(
             return ExitCode::from(78);
         }
     };
+    // A served report answers for the blocks it searched, so the ledger has to be
+    // the file it claims before the first pass runs: a capture that stopped leaves
+    // a prefix whose missing records read as "no transfer there" in every window
+    // that passes it, and anyone polling this API would act on that. `scan`
+    // refuses the same states through the same preflight — a guard one reader
+    // applies and another skips is a guard that gets laundered.
+    //
+    // `proven_window` stays a CLI field on purpose (see docs/ARCHITECTURE.md):
+    // every served pass resolves its own window, so a capture's window is a fact
+    // about the file, not about the report being served now.
+    if let Err(code) = capture_preflight(config) {
+        return code;
+    }
     let metrics = match metrics::Metrics::new() {
         Ok(metrics) => metrics,
         Err(e) => {

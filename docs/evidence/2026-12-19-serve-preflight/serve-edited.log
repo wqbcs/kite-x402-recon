@@ -1,0 +1,3 @@
+2026-12-19T03:35:17.371532Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-19T03:35:17.373022Z  INFO recon: the ledger states the window it proved complete path=docs/evidence/2026-12-19-serve-preflight\edited.jsonl.window.json from_block=900 to_block=1000 records=4
+2026-12-19T03:35:17.373869Z ERROR recon: the ledger is not the file its window was written for: the bytes changed after the capture, so the declared window 900..=1000 no longer speaks for what this file holds path=docs/evidence/2026-12-19-serve-preflight/edited.jsonl window=docs/evidence/2026-12-19-serve-preflight\edited.jsonl.window.json

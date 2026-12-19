@@ -1,0 +1,3 @@
+[2m2026-12-19T03:35:30.030968Z[0m [32m INFO[0m [2mrecon[0m[2m:[0m configuration loaded [3mmode[0m[2m=[0m"mock" [3mchain_id[0m[2m=[0m2368 [3mledger[0m[2m=[0mfile
+[2m2026-12-19T03:35:30.048781Z[0m [33m WARN[0m [2mrecon[0m[2m:[0m api token is not set; mount this only on loopback or behind your own auth
+[2m2026-12-19T03:35:30.049378Z[0m [32m INFO[0m [2mrecon[0m[2m:[0m serving read-only API [3maddr[0m[2m=[0m127.0.0.1:0 [3mmode[0m[2m=[0m"mock"

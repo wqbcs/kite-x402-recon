@@ -173,6 +173,23 @@ every `refresh_seconds`; the flag only changes who asks, never how a report is b
 cancelled through the shutdown signal that also stops `axum::serve`, and `main` awaits it after the
 listener returns, so an in-flight run finishes before the process exits.
 
+Before any of that, `capture_preflight` runs once — the same function `scan` calls — after
+`ledger_from_config` and before `Metrics::new()` or `bind`. It is the only place that decides whether
+a file ledger's evidence may be trusted: checkpoint present (`66`, the capture stopped), sidecar for
+another chain/token/receiver or unknown version (`66`), fewer records than declared (`66`), bytes that
+are not the digested ones (`66`). `scan` takes the returned window and hands it to the reconciler as
+`proven_window`; `serve` discards it, on purpose. The window is a fact about the file, and a serve
+pass resolves its own search range, so inheriting a capture window would silently narrow a report
+nobody asked to narrow — but the *verdict* on the evidence is not a per-reader opinion, and a gate
+executed by only one of the two readers is a gate the other one launders.
+
+`doctor` is the third reader of that evidence and answers the same question
+(`WindowProbe::resolve`, `doctor.rs`): it checks for the checkpoint *before* the sidecar, because a
+stopped capture writes no sidecar and "no sidecar" would otherwise be reported as `skip`. Its failure
+text stays a pure function of the resolved `WindowProbe`, so the three readers cannot drift apart
+without a unit test noticing. (Until this change doctor was exactly that drift: `skip` beside a file
+the other two readers refuse, found while writing the evidence below.)
+
 ## Design decisions
 
 - **Trait objects over generics** at the boundary: `Arc<dyn ChainClient + Send + Sync>` keeps
