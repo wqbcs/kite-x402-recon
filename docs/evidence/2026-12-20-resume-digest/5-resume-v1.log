@@ -1,0 +1,2 @@
+[2m2026-12-20T10:09:38.479358Z[0m [32m INFO[0m [2mrecon[0m[2m:[0m configuration loaded [3mmode[0m[2m=[0m"mock" [3mchain_id[0m[2m=[0m2368 [3mledger[0m[2m=[0mfile
+[2m2026-12-20T10:09:38.481094Z[0m [31mERROR[0m [2mrecon[0m[2m:[0m cannot resume: docs/evidence/2026-12-20-resume-digest/work/v1\ledger.jsonl.checkpoint.json was written by checkpoint version 1; this build reads version 2

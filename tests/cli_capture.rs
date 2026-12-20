@@ -406,9 +406,11 @@ fn capture_refuses_a_checkpoint_written_for_another_question() {
     let path_arg = path.to_string_lossy().to_string();
 
     // A checkpoint from a capture of someone else's receiver: resuming it would
-    // splice two different questions into one file.
+    // splice two different questions into one file. It is a current-version
+    // checkpoint naming the empty file it wrote, so the question — not the
+    // version or the digest — has to be what refuses it.
     let foreign = serde_json::json!({
-        "version": 1,
+        "version": 2,
         "chain_id": 2368,
         "token": "0x3333333333333333333333333333333333333333",
         "receiver": "0x9999999999999999999999999999999999999999",
@@ -417,6 +419,7 @@ fn capture_refuses_a_checkpoint_written_for_another_question() {
         "limit": 500,
         "next_block": 701,
         "records": 0,
+        "ledger_digest": kite_x402_recon::fingerprint::sha256_hex(b""),
     });
     if let Err(e) = std::fs::write(&checkpoint, foreign.to_string()) {
         panic!("cannot seed checkpoint: {e}");
@@ -446,6 +449,176 @@ fn capture_refuses_a_checkpoint_written_for_another_question() {
     assert!(
         std::path::Path::new(&path_arg).exists(),
         "the refused run must not delete the file it was pointed at"
+    );
+
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&checkpoint).ok();
+}
+
+#[test]
+fn resume_refuses_a_prefix_rewritten_after_its_checkpoint() {
+    let path = std::env::temp_dir().join("recon-cli-capture-stale-prefix.jsonl");
+    let checkpoint =
+        std::env::temp_dir().join("recon-cli-capture-stale-prefix.jsonl.checkpoint.json");
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&checkpoint);
+    let path_arg = path.to_string_lossy().to_string();
+
+    // Stop on the saturated block, which leaves one proven record and a
+    // checkpoint that names the bytes on disk.
+    let stopped = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--chunk-limit",
+        "2",
+        "--out",
+        &path_arg,
+    ]);
+    assert_eq!(
+        stopped.status.code(),
+        Some(66),
+        "the fixture must stop short, stderr: {}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    let partial = match std::fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(e) => panic!("cannot read the proven prefix: {e}"),
+    };
+    let lines: Vec<&str> = partial.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 1, "prefix: {partial}");
+
+    // Rewrite that record in place: the same number of records, different money.
+    // Nothing about the count distinguishes this file from the one the capture
+    // wrote, which is exactly how a resume used to accept it and then certify the
+    // rewritten bytes with a fresh window.
+    let mut record: serde_json::Value = match serde_json::from_str(lines[0]) {
+        Ok(record) => record,
+        Err(e) => panic!("prefix line is not JSON ({e}): {}", lines[0]),
+    };
+    assert!(
+        record.get("amount_atomic").is_some(),
+        "the fixture record must carry an amount: {record}"
+    );
+    record["amount_atomic"] = serde_json::json!("1");
+    let edited = format!("{record}\n");
+    assert_ne!(edited, partial, "the rewrite must actually change bytes");
+    if let Err(e) = std::fs::write(&path, &edited) {
+        panic!("cannot rewrite the prefix: {e}");
+    }
+    let marker = match std::fs::read_to_string(&checkpoint) {
+        Ok(body) => body,
+        Err(e) => panic!("cannot read checkpoint: {e}"),
+    };
+    let marker: serde_json::Value = match serde_json::from_str(&marker) {
+        Ok(marker) => marker,
+        Err(e) => panic!("checkpoint is not JSON ({e}): {marker}"),
+    };
+    assert_eq!(marker["version"], 2, "checkpoint: {marker}");
+    assert_eq!(marker["records"], 1, "checkpoint: {marker}");
+    let named = marker["ledger_digest"].as_str().unwrap_or_default();
+    assert!(
+        named.starts_with("sha256:") && named.len() == "sha256:".len() + 64,
+        "the checkpoint must name the bytes it wrote: {marker}"
+    );
+
+    // Resuming must refuse: continuing would append over a prefix this capture
+    // never wrote, and the window written at the end would certify it.
+    let resumed = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--chunk-limit",
+        "4",
+        "--resume",
+        "--out",
+        &path_arg,
+    ]);
+    assert_eq!(
+        resumed.status.code(),
+        Some(78),
+        "a rewritten prefix must be refused as a configuration error, stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&resumed.stdout),
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&resumed.stderr);
+    assert!(
+        stderr.contains("not the file this capture wrote"),
+        "stderr was: {stderr}"
+    );
+    assert!(
+        !checkpoint
+            .with_file_name("recon-cli-capture-stale-prefix.jsonl.window.json")
+            .exists(),
+        "a refused resume must not leave a window behind"
+    );
+
+    // The refused run must not touch the file, and the checkpoint must survive so
+    // the operator can still start a fresh capture beside it.
+    let after = match std::fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(e) => panic!("cannot read the prefix after the refusal: {e}"),
+    };
+    assert_eq!(after, edited, "the refused resume appended to the file");
+    assert!(
+        std::path::Path::new(&checkpoint).exists(),
+        "the refused resume must leave the checkpoint for a fresh start"
+    );
+
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&checkpoint).ok();
+}
+
+#[test]
+fn resume_refuses_a_checkpoint_from_the_build_that_only_counted_records() {
+    let path = std::env::temp_dir().join("recon-cli-capture-v1-checkpoint.jsonl");
+    let checkpoint =
+        std::env::temp_dir().join("recon-cli-capture-v1-checkpoint.jsonl.checkpoint.json");
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&checkpoint);
+    let path_arg = path.to_string_lossy().to_string();
+
+    // A version 1 checkpoint over the same question, holding the same number of
+    // records: an old build could only count them, so it cannot say which bytes
+    // it wrote and this build must not continue it.
+    let record = r#"{"kind":"transfer","id":"0x1","outcome":"matched"}"#;
+    if let Err(e) = std::fs::write(&path, format!("{record}\n")) {
+        panic!("cannot seed the prefix: {e}");
+    }
+    let old = serde_json::json!({
+        "version": 1,
+        "chain_id": 2368,
+        "token": "0x00000000000000000000000000000000000000aa",
+        "receiver": "0x2222222222222222222222222222222222222222",
+        "from_block": 900,
+        "to_block": 1000,
+        "limit": 2,
+        "next_block": 995,
+        "records": 1,
+    });
+    if let Err(e) = std::fs::write(&checkpoint, old.to_string()) {
+        panic!("cannot seed checkpoint: {e}");
+    }
+
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--resume",
+        "--out",
+        &path_arg,
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(78),
+        "a version 1 checkpoint must be refused, stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("version 1") && stderr.contains("version 2"),
+        "the refusal must name both versions, stderr was: {stderr}"
     );
 
     std::fs::remove_file(&path).ok();

@@ -267,7 +267,11 @@ Two things to know:
   the page — a short ledger is never written as if it were complete. Chunks are appended and
   `fsync`ed one at a time with `<out>.checkpoint.json` updated behind them, so a wide window costs
   bounded memory and `--resume` continues where the last stored block ended (kept ids included, so
-  a transfer spanning two chunks cannot be counted twice).
+  a transfer spanning two chunks cannot be counted twice). The checkpoint names the bytes it wrote,
+  not only how many records they held: a prefix edited in place keeps the count, and resuming over it
+  would end in a window certifying bytes this capture never read. A resume whose file no longer
+  matches exits `78` (`is not the file this capture wrote`) and leaves the file and checkpoint alone;
+  re-capture, or point at a new output file.
 - **A captured ledger says which blocks it read.** `capture` writes `<out>.window.json` beside the
   ledger (`version`, `chain_id`, `token`, `receiver`, `from_block`, `to_block`, `records`, and the
   digest of the ledger's own bytes), and `scan` reads it before resolving any window. A search
@@ -593,6 +597,10 @@ receipt normalisation, `capture → scan` round trip, bearer auth, JSON shape, e
   bound, so a stopped capture or an edited file is refused there. Swapping the file under a running
   process is outside that check — the ledger source is resolved once, and the report is computed
   from what was resolved.
+- **A resumed capture's digest is a witness, not a lock**: the checkpoint names the bytes after each
+  `fsync`, so a prefix edited between chunks, or by anyone who can rewrite the checkpoint too, is
+  outside what it can catch. It closes the accidental case (a hand-fixed record, a copied file, a
+  stale resume), not a hostile filesystem.
 
 ## License
 

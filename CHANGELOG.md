@@ -7,6 +7,19 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- Checkpoint `version` 2: `capture --resume` names the bytes it continues. The checkpoint recorded
+  how many records were on disk, which catches a truncated prefix and nothing else — one record
+  rewritten in place, or another capture copied over the path, keeps the count and changes the
+  bytes. The resumed run then finished over the prefix and `write_window` computed the window from
+  the finished file, so a doctored prefix came out certified by a window this capture had just
+  written. Each stored chunk now records the `sha256:` of the file after its `fsync`, and a resume
+  refuses `78` (`is not the file this capture wrote`) when the digest on disk differs, naming
+  re-capture or a new output file. A version 1 checkpoint parses but is refused by version: it never
+  named its bytes, so there is nothing to compare against. `capture::ledger_digest` and
+  `capture::is_usable_digest` are public so every reader states the same rule. Tests: a doctored
+  prefix is refused with the file and checkpoint untouched and no window written, the untouched copy
+  of the same prefix still resumes, and a version 1 checkpoint is refused by name. Raw output:
+  [`docs/evidence/2026-12-20-resume-digest/`](docs/evidence/2026-12-20-resume-digest/).
 - `recon doctor` reads the window `scan` will read (`ledger.window`). The window work up to now
   made a captured ledger able to refuse a range it never read, and to refuse a file whose bytes
   changed; the first sign of either was a `66` in the middle of an audit, which is exactly the

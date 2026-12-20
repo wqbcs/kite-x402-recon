@@ -289,7 +289,15 @@ where
 }
 
 /// Serialised form of `capture --resume` state, written beside the output file.
-pub const CHECKPOINT_VERSION: u32 = 1;
+///
+/// Version 2 additionally names the bytes written so far (`ledger_digest`). A
+/// record count says how many records the prefix holds, not which bytes they
+/// were: rewriting one record in place, or replacing the file with another
+/// capture that happens to hold as many records, leaves the count matching while
+/// the file holds something the capture never wrote. The resumed run would then
+/// finish over those bytes and write a window that certifies them, so the
+/// tampered prefix would come out wearing the capture's own proof.
+pub const CHECKPOINT_VERSION: u32 = 2;
 
 /// Path of the checkpoint that belongs to a capture's output file.
 #[must_use]
@@ -317,6 +325,14 @@ pub struct CaptureCheckpoint {
     pub next_block: u64,
     /// Records already written to the output file.
     pub records: usize,
+    /// Digest of the exact bytes of the output file after the last stored chunk,
+    /// in the `sha256:<hex>` form [`crate::fingerprint::sha256_hex`] produces.
+    ///
+    /// `default` keeps a version 1 checkpoint parseable, so the version check
+    /// reports the upgrade instead of a missing field; an empty digest is never
+    /// accepted for a resume.
+    #[serde(default)]
+    pub ledger_digest: String,
 }
 
 impl CaptureCheckpoint {
@@ -332,6 +348,7 @@ impl CaptureCheckpoint {
             limit: plan.limit,
             next_block: plan.start_block,
             records: 0,
+            ledger_digest: String::new(),
         }
     }
 
@@ -483,8 +500,24 @@ pub fn write_window(out: &std::path::Path, window: &LedgerWindow) -> Result<()> 
 }
 
 /// The `sha256:<hex>` digest of a file's bytes.
-fn ledger_digest(path: &std::path::Path) -> Result<String> {
+///
+/// Public because three readers now compare it: the window written at the end of
+/// a capture, `scan`/`serve`/`doctor` checking that window, and a resume checking
+/// that the prefix it is about to continue is the one this capture wrote.
+pub fn ledger_digest(path: &std::path::Path) -> Result<String> {
     Ok(crate::fingerprint::sha256_hex(&std::fs::read(path)?))
+}
+
+/// Whether a digest string is a usable `sha256:<64 hex>` claim.
+///
+/// Anything else — empty, another algorithm, the wrong length, non-hex — cannot
+/// name bytes, so a reader must refuse it rather than compare it.
+#[must_use]
+pub fn is_usable_digest(digest: &str) -> bool {
+    let hex = digest
+        .strip_prefix(crate::fingerprint::PREFIX)
+        .unwrap_or_default();
+    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Whether the ledger on disk is the exact file `window` was written for.
@@ -878,5 +911,66 @@ mod tests {
     fn the_checkpoint_sits_beside_the_output() {
         let path = super::checkpoint_path(std::path::Path::new("captured.jsonl"));
         assert_eq!(path, std::path::Path::new("captured.jsonl.checkpoint.json"));
+    }
+
+    #[test]
+    fn a_checkpoint_carries_the_digest_of_its_bytes() {
+        // A fresh checkpoint names no bytes yet: nothing has been written, so a
+        // resume that finds one has to refuse rather than assume the prefix.
+        let plan = plan(900, 500);
+        let checkpoint = super::CaptureCheckpoint::new(&plan, 2368);
+        assert_eq!(checkpoint.ledger_digest, "");
+        assert!(!super::is_usable_digest(&checkpoint.ledger_digest));
+
+        // The digest survives the round trip the file goes through, which is what
+        // lets a later resume compare it against the bytes on disk.
+        let digest = crate::fingerprint::sha256_hex(b"{}\n");
+        let named = super::CaptureCheckpoint {
+            ledger_digest: digest.clone(),
+            ..checkpoint
+        };
+        let text = match serde_json::to_string(&named) {
+            Ok(text) => text,
+            Err(e) => panic!("cannot serialise: {e}"),
+        };
+        let back: super::CaptureCheckpoint = match serde_json::from_str(&text) {
+            Ok(back) => back,
+            Err(e) => panic!("cannot parse back ({e}): {text}"),
+        };
+        assert_eq!(back, named);
+    }
+
+    #[test]
+    fn a_version_one_checkpoint_parses_so_the_version_check_can_speak() {
+        // A checkpoint from the build that only counted records still parses, so
+        // the resume answers "written by version 1; this build reads version 2"
+        // instead of a missing-field error, and its empty digest is unusable.
+        let text = r#"{"version":1,"chain_id":2368,"token":"0xaa","receiver":"0xbb","from_block":900,"to_block":1000,"limit":500,"next_block":995,"records":1}"#;
+        let back: super::CaptureCheckpoint = match serde_json::from_str(text) {
+            Ok(back) => back,
+            Err(e) => panic!("version 1 checkpoint no longer parses ({e}): {text}"),
+        };
+        assert_eq!(back.version, 1);
+        assert_ne!(back.version, super::CHECKPOINT_VERSION);
+        assert!(!super::is_usable_digest(&back.ledger_digest));
+    }
+
+    #[test]
+    fn only_a_sha256_shape_counts_as_naming_bytes() {
+        let good = crate::fingerprint::sha256_hex(b"prefix");
+        assert!(super::is_usable_digest(&good));
+        for bad in [
+            "",
+            "sha256:",
+            "sha256:abc",
+            // 64 hex characters of the wrong algorithm.
+            "md5:0000000000000000000000000000000000000000000000000000000000000000",
+            // Right prefix, right length, one character that is not hex.
+            "sha256:000000000000000000000000000000000000000000000000000000000000000g",
+            // Right prefix, one character short.
+            "sha256:000000000000000000000000000000000000000000000000000000000000000",
+        ] {
+            assert!(!super::is_usable_digest(bad), "accepted {bad:?}");
+        }
     }
 }

@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "chain_id": 2368,
+  "token": "0x3333333333333333333333333333333333333333",
+  "receiver": "0x2222222222222222222222222222222222222222",
+  "from_block": 0,
+  "to_block": 1000,
+  "records": 4,
+  "ledger_digest": "sha256:60ab768f8c48f39362edf827d03478daabccc813ddad234268a3d7a983bb3f47"
+}

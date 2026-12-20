@@ -275,7 +275,7 @@ gateway ledger to audit (or it was lost), or to seed a regression fixture from r
 | `--to-block <n>` | current tip | Last block, inclusive. Refused (`78`) when ahead of the tip: a block that does not exist reads empty, and an empty read cannot be told apart from a complete one. |
 | `--receiver <addr>` | `reconcile.receiver` | Keep only transfers paid to this address. |
 | `--chunk-limit <n>` | `reconcile.max_records` | Transfers per `eth_getLogs` page. Must be `>= 2`: a one-record page is full for every block and proves nothing. |
-| `--resume` | off | Continue the capture described by `<out>.checkpoint.json` instead of starting over. |
+| `--resume` | off | Continue the capture described by `<out>.checkpoint.json` instead of starting over; the prefix on disk must be the bytes that checkpoint names. |
 | `--out <path>` | required | JSONL destination; stdout only carries the one-line summary. |
 
 ```bash
@@ -341,7 +341,9 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   exits `66` with `the ledger is not the file its window was written for` and prints no report;
   re-capturing the window is the fix, and the CLI test does exactly that. A sidecar that cannot name
   its bytes (a missing or malformed digest, or a version 1 file written before this) is refused the
-  same way: an unverifiable claim is not a weaker claim, it is a different one.
+  same way: an unverifiable claim is not a weaker claim, it is a different one. The checkpoint a
+  `--resume` reads names its bytes for the same reason: the window is computed from the finished
+  file, so a resumed run would otherwise certify whatever prefix it happened to find.
 - **A window is read in pages, not assumed to fit one.** `eth_getLogs` has no cursor: a node that
   returns `limit` logs for a range leaves the caller unable to tell "that is all" from "that is the
   cap". So any query that comes back with `--chunk-limit` transfers is split in half and re-read,
@@ -361,14 +363,20 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   identity: raising it after a `66` resumes at the block that could not be read, keeping the
   records already stored instead of re-reading the window.
 - **`--resume` finishes an interrupted run.** The checkpoint `<out>.checkpoint.json` records the
-  chain, token, receiver and range, the page size, the next block to read and how many records were
-  written. It is updated only after the chunk's bytes are flushed and `fsync`ed — a checkpoint that
-  ran ahead of the file would let a resume skip a chunk that never landed. Resuming refuses
-  (`78`) when the checkpoint describes a different chain/token/receiver/range, when the file holds a
-  different number of records than the checkpoint claims, or on a version it does not know. A
-  half-written last line is trimmed to the last newline (logged with the dropped byte count) so a
-  killed process cannot leave a truncated record that breaks the JSONL. A fresh (non-`--resume`)
-  capture discards any leftover checkpoint, because it is about to replace the file.
+  chain, token, receiver and range, the page size, the next block to read, how many records were
+  written and the `sha256:` digest of the file's bytes as of that chunk. It is updated only after
+  the chunk's bytes are flushed and `fsync`ed — a checkpoint that ran ahead of the file would let a
+  resume skip a chunk that never landed. Resuming refuses (`78`) when the checkpoint describes a
+  different chain/token/receiver/range, when the file holds a different number of records than the
+  checkpoint claims, when the file's bytes are not the ones the checkpoint names (`not the file this
+  capture wrote`), or on a version it does not know. The digest is what keeps a resume from
+  continuing over a prefix it did not write — one record edited in place, or another capture copied
+  over the path, keeps the record count and changes the bytes, and the run would otherwise finish and
+  write a window certifying them. A half-written last line is trimmed to the last newline (logged
+  with the dropped byte count) so a killed process cannot leave a truncated record that breaks the
+  JSONL. A fresh (non-`--resume`) capture discards any leftover checkpoint, because it is about to
+  replace the file. Checkpoint version 1 (count only) is refused rather than upgraded: it never named
+  its bytes, so there is nothing to compare against.
 - `--chunk-limit` also bounds memory: records per request are capped by the page, and the ledger is
   appended chunk by chunk, so a wide window no longer needs the whole result in RAM.
 - A block range is read to the end regardless of how many transfers it holds; capture exits `0`

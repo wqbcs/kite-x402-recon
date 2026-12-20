@@ -1232,6 +1232,34 @@ async fn capture_ledger_records(
             );
             return Err(ExitCode::from(78));
         }
+        // The count says how many records the prefix holds, not which bytes they
+        // were. Continuing over a rewritten prefix would let this run finish and
+        // then write a window certifying bytes it never read.
+        if !capture::is_usable_digest(&checkpoint.ledger_digest) {
+            tracing::error!(
+                "cannot resume: {} does not name the bytes it wrote, so the prefix cannot be proven; \
+                 start a new output file",
+                capture::checkpoint_path(out).display()
+            );
+            return Err(ExitCode::from(78));
+        }
+        let digest = match capture::ledger_digest(out) {
+            Ok(digest) => digest,
+            Err(e) => {
+                tracing::error!("cannot read {}: {e}", out.display());
+                return Err(ExitCode::from(73));
+            }
+        };
+        if digest != checkpoint.ledger_digest {
+            tracing::error!(
+                "cannot resume: {} is not the file this capture wrote (checkpoint {}, file {}); \
+                 the prefix changed after the checkpoint, so re-capture the window or start a new output file",
+                out.display(),
+                checkpoint.ledger_digest,
+                digest
+            );
+            return Err(ExitCode::from(78));
+        }
         ids
     } else {
         match std::fs::write(out, b"") {
@@ -1279,6 +1307,11 @@ async fn capture_ledger_records(
         file.sync_data()?;
         checkpoint.next_block = to.saturating_add(1);
         checkpoint.records += records.len();
+        // The checkpoint has to name the bytes it describes, not only count them:
+        // a resume compares this digest against the file before it appends, so a
+        // prefix rewritten in place cannot be continued and then certified by the
+        // window this run writes at the end.
+        checkpoint.ledger_digest = capture::ledger_digest(out)?;
         write_checkpoint(&checkpoint_path, &checkpoint)?;
         tracing::debug!(
             from_block = from,
