@@ -564,11 +564,7 @@ pub fn read_window(out: &std::path::Path) -> std::result::Result<Option<LedgerWi
     // A sidecar without a digest cannot say which bytes it certified, which is
     // the whole point of version 2; refuse it rather than accept a window that
     // may describe a different file.
-    let hex = window
-        .ledger_digest
-        .strip_prefix(crate::fingerprint::PREFIX)
-        .unwrap_or_default();
-    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !is_usable_digest(&window.ledger_digest) {
         return Err(format!(
             "{} does not name the ledger bytes it was written for",
             path.display()
