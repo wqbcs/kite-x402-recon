@@ -1,6 +1,6 @@
 //! `recon` CLI: `probe`, `scan` and `serve`.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -250,10 +250,13 @@ impl From<FailOn> for report::FindingClass {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    // Logs go to stderr so `--format json` on stdout stays machine-readable.
+    // Logs go to stderr so `--format json` on stdout stays machine-readable, and
+    // they are plain text whenever stderr is not a terminal: a redirected log is
+    // read by a person or a CI job, and escape codes only get in the way.
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
         .init();
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()

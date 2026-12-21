@@ -361,6 +361,11 @@ All notable changes to this project are documented here. Format follows
   resumes to `records=4`. Raw output:
   [`docs/evidence/2026-12-21-resume-truncate/`](docs/evidence/2026-12-21-resume-truncate/).
 
+- Logs are plain text when stderr is not a terminal. `recon` forced ANSI on every sink, so a log
+  redirected to a file, a CI step's output, or an evidence directory carried escape codes between
+  every field, and the text a reader had to quote back into an issue was unreadable. The subscriber
+  now asks `IsTerminal` on stderr, and colour follows what the operator actually sees.
+
 ### Changed
 
 - `serve` now refuses the ledger states `scan` refuses instead of serving reports over them. A
