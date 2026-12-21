@@ -1216,7 +1216,55 @@ async fn capture_ledger_records(
         capture::CaptureCheckpoint::new(&plan, config.chain.chain_id)
     };
     let existing_ids = if resume {
-        let ids = match prepare_resume(out) {
+        // Prove the file before touching it. A resume that shortens first and
+        // checks second rewrites the very file it goes on to refuse, so the
+        // operator is left with a different file than the one that was rejected.
+        let bytes = match std::fs::read(out) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                tracing::error!(
+                    "cannot resume: no partial ledger at {} ({e})",
+                    out.display()
+                );
+                return Err(ExitCode::from(78));
+            }
+        };
+        // The count says how many records the prefix holds, not which bytes they
+        // were. Continuing over a rewritten prefix would let this run finish and
+        // then write a window certifying bytes it never read.
+        if !capture::is_usable_digest(&checkpoint.ledger_digest) {
+            tracing::error!(
+                "cannot resume: {} does not name the bytes it wrote, so the prefix cannot be proven; \
+                 start a new output file",
+                checkpoint_path.display()
+            );
+            return Err(ExitCode::from(78));
+        }
+        // A capture killed mid-write leaves a line without its newline. Those
+        // bytes are not part of what the checkpoint describes, so the file up to
+        // the last newline is the prefix to prove; if that does not match either,
+        // the prefix itself was rewritten.
+        let proven = if fingerprint::sha256_hex(&bytes) == checkpoint.ledger_digest {
+            bytes.len()
+        } else {
+            let cut = bytes
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map_or(0, |index| index + 1);
+            if cut > 0 && fingerprint::sha256_hex(&bytes[..cut]) == checkpoint.ledger_digest {
+                cut
+            } else {
+                tracing::error!(
+                    "cannot resume: {} is not the file this capture wrote (checkpoint {}, file {}); \
+                     the prefix changed after the checkpoint, so re-capture the window or start a new output file",
+                    out.display(),
+                    checkpoint.ledger_digest,
+                    fingerprint::sha256_hex(&bytes)
+                );
+                return Err(ExitCode::from(78));
+            }
+        };
+        let ids = match parse_records(out, &bytes[..proven]) {
             Ok(ids) => ids,
             Err(e) => {
                 tracing::error!("cannot resume: {e}");
@@ -1232,33 +1280,23 @@ async fn capture_ledger_records(
             );
             return Err(ExitCode::from(78));
         }
-        // The count says how many records the prefix holds, not which bytes they
-        // were. Continuing over a rewritten prefix would let this run finish and
-        // then write a window certifying bytes it never read.
-        if !capture::is_usable_digest(&checkpoint.ledger_digest) {
-            tracing::error!(
-                "cannot resume: {} does not name the bytes it wrote, so the prefix cannot be proven; \
-                 start a new output file",
-                capture::checkpoint_path(out).display()
-            );
-            return Err(ExitCode::from(78));
-        }
-        let digest = match capture::ledger_digest(out) {
-            Ok(digest) => digest,
-            Err(e) => {
-                tracing::error!("cannot read {}: {e}", out.display());
-                return Err(ExitCode::from(73));
+        if proven < bytes.len() {
+            // Only now, with the prefix proven and counted, may the file be cut
+            // back to it: the half-written tail cannot be continued, and a resume
+            // that refuses must leave the file exactly as it found it.
+            let shorten = std::fs::OpenOptions::new()
+                .write(true)
+                .open(out)
+                .and_then(|file| file.set_len(proven as u64));
+            if let Err(e) = shorten {
+                tracing::error!("cannot shorten {}: {e}", out.display());
+                return Err(ExitCode::from(70));
             }
-        };
-        if digest != checkpoint.ledger_digest {
-            tracing::error!(
-                "cannot resume: {} is not the file this capture wrote (checkpoint {}, file {}); \
-                 the prefix changed after the checkpoint, so re-capture the window or start a new output file",
-                out.display(),
-                checkpoint.ledger_digest,
-                digest
+            tracing::warn!(
+                path = %out.display(),
+                dropped_bytes = bytes.len() - proven,
+                "dropped the half-written last line of the partial ledger"
             );
-            return Err(ExitCode::from(78));
         }
         ids
     } else {
@@ -1418,35 +1456,13 @@ fn write_checkpoint(
 
 /// Prepares a partial ledger for appending: drops a half-written last line and
 /// returns the ids already present, so resumed chunks cannot collide with them.
-fn prepare_resume(out: &std::path::Path) -> std::result::Result<Vec<String>, String> {
-    let bytes =
-        std::fs::read(out).map_err(|e| format!("no partial ledger at {} ({e})", out.display()))?;
-    if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
-        let keep = bytes
-            .iter()
-            .rposition(|byte| *byte == b'\n')
-            .map_or(0, |index| index + 1);
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(out)
-            .map_err(|e| format!("cannot shorten {} ({e})", out.display()))?;
-        file.set_len(keep as u64)
-            .map_err(|e| format!("cannot shorten {} ({e})", out.display()))?;
-        tracing::warn!(
-            path = %out.display(),
-            dropped_bytes = bytes.len() - keep,
-            "dropped the half-written last line of the partial ledger"
-        );
-    }
-    let text = match std::str::from_utf8(
-        &bytes[..bytes
-            .iter()
-            .rposition(|byte| *byte == b'\n')
-            .map_or(0, |index| index + 1)],
-    ) {
-        Ok(text) => text,
-        Err(_) => return Err(format!("{} is not UTF-8", out.display())),
-    };
+/// The ids a partial ledger holds, in file order.
+///
+/// Pure: it reads `bytes` and nothing else, so the caller can prove those are the
+/// bytes the checkpoint describes before the file is written to. A half-written
+/// last line is the caller's to trim; here every byte belongs to a record.
+fn parse_records(out: &std::path::Path, bytes: &[u8]) -> std::result::Result<Vec<String>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8", out.display()))?;
     let mut ids = Vec::new();
     for (index, line) in text.lines().enumerate() {
         if line.trim().is_empty() {

@@ -270,8 +270,10 @@ Two things to know:
   a transfer spanning two chunks cannot be counted twice). The checkpoint names the bytes it wrote,
   not only how many records they held: a prefix edited in place keeps the count, and resuming over it
   would end in a window certifying bytes this capture never read. A resume whose file no longer
-  matches exits `78` (`is not the file this capture wrote`) and leaves the file and checkpoint alone;
-  re-capture, or point at a new output file.
+  matches exits `78` (`is not the file this capture wrote`) and leaves the file and checkpoint alone,
+  byte for byte — the half-written line it would drop is dropped only once the prefix in front of it
+  is proven, so a refusal never edits the evidence it refuses. Re-capture, or point at a new output
+  file.
 - **A captured ledger says which blocks it read.** `capture` writes `<out>.window.json` beside the
   ledger (`version`, `chain_id`, `token`, `receiver`, `from_block`, `to_block`, `records`, and the
   digest of the ledger's own bytes), and `scan` reads it before resolving any window. A search
@@ -601,6 +603,10 @@ receipt normalisation, `capture → scan` round trip, bearer auth, JSON shape, e
   `fsync`, so a prefix edited between chunks, or by anyone who can rewrite the checkpoint too, is
   outside what it can catch. It closes the accidental case (a hand-fixed record, a copied file, a
   stale resume), not a hostile filesystem.
+- **A resume tolerates a half-line, not a lost chunk**: bytes after the last newline are treated as
+  a write that was cut off and are dropped once the prefix in front of them is proven. A crash that
+  loses a whole stored chunk leaves a file whose count still matches the checkpoint only by
+  coincidence, and nothing compares the records to the blocks the checkpoint claims to have read.
 
 ## License
 

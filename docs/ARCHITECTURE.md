@@ -96,10 +96,12 @@ docs/
 5. After each stored chunk, rewrite `<out>.checkpoint.json` with the question (chain, token,
    receiver, range, page size), the next block, the record count **and the digest of the file's
    bytes** — written only after the chunk is flushed and `fsync`ed, so the checkpoint can never be
-   ahead of the file. `--resume` truncates a half-written last line, then refuses `78` unless the
-   question matches, the count matches and the bytes are the ones named (`is not the file this
-   capture wrote`). The count alone would accept a prefix rewritten in place, and the run would then
-   finish and let `write_window` certify bytes it never read.
+   ahead of the file. `--resume` refuses `78` unless the question matches, the count matches and the
+   bytes are the ones named (`is not the file this capture wrote`); only then does it truncate a
+   half-written last line and append. The count alone would accept a prefix rewritten in place, and
+   the run would then finish and let `write_window` certify bytes it never read. The order matters
+   for a second reason: trimming first made a refused resume edit the file it had just refused, so
+   proof (whole file, or up to the last newline) now precedes any write.
 6. Write `<out>.window.json` beside it — the `LedgerWindow` (version, chain, token, receiver, range,
    record count, and the digest of the ledger's own bytes) that states what the file can speak for —
    through a temp file and a rename, so a reader never observes half a sidecar. A fresh capture

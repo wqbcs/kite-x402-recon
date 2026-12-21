@@ -626,6 +626,189 @@ fn resume_refuses_a_checkpoint_from_the_build_that_only_counted_records() {
 }
 
 #[test]
+fn a_refused_resume_leaves_the_file_byte_for_byte() {
+    let path = std::env::temp_dir().join("recon-cli-capture-refused-untouched.jsonl");
+    let checkpoint =
+        std::env::temp_dir().join("recon-cli-capture-refused-untouched.jsonl.checkpoint.json");
+    let window = std::env::temp_dir().join("recon-cli-capture-refused-untouched.jsonl.window.json");
+    for stale in [&path, &checkpoint, &window] {
+        let _ = std::fs::remove_file(stale);
+    }
+    let path_arg = path.to_string_lossy().to_string();
+
+    let stopped = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--chunk-limit",
+        "2",
+        "--out",
+        &path_arg,
+    ]);
+    assert_eq!(
+        stopped.status.code(),
+        Some(66),
+        "the fixture must stop short, stderr: {}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    let partial = match std::fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(e) => panic!("cannot read the proven prefix: {e}"),
+    };
+
+    // Two things at once: a byte rewritten inside the proven prefix, which no
+    // count can see, and a line cut off mid-write, which a resume is allowed to
+    // drop. The file is refused, so the tail must be left exactly where it was —
+    // shortening first would hand back a file the checkpoint never described.
+    let mut record: serde_json::Value = match serde_json::from_str(partial.trim_end()) {
+        Ok(record) => record,
+        Err(e) => panic!("prefix line is not JSON ({e}): {partial}"),
+    };
+    record["amount_atomic"] = serde_json::json!("1");
+    let seeded = format!("{record}\n{{\"kind\":\"transfer\",\"id\":\"0xdead");
+    assert_ne!(
+        seeded, partial,
+        "the seed must differ from what was written"
+    );
+    if let Err(e) = std::fs::write(&path, &seeded) {
+        panic!("cannot seed the rewritten prefix: {e}");
+    }
+
+    let resumed = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--chunk-limit",
+        "4",
+        "--resume",
+        "--out",
+        &path_arg,
+    ]);
+    assert_eq!(
+        resumed.status.code(),
+        Some(78),
+        "a rewritten prefix must be refused, stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&resumed.stdout),
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&resumed.stderr);
+    assert!(
+        stderr.contains("not the file this capture wrote"),
+        "stderr was: {stderr}"
+    );
+
+    let after = match std::fs::read(&path) {
+        Ok(body) => body,
+        Err(e) => panic!("cannot read the file after the refusal: {e}"),
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&after),
+        seeded,
+        "the refused resume rewrote the file it refused"
+    );
+    assert!(
+        !stderr.contains("dropped the half-written last line"),
+        "a refused resume must not report dropping a tail it never dropped: {stderr}"
+    );
+    assert!(
+        !std::path::Path::new(&window).exists(),
+        "a refused resume must not leave a window behind"
+    );
+    assert!(
+        std::path::Path::new(&checkpoint).exists(),
+        "a refused resume must leave the checkpoint for a fresh start"
+    );
+
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&checkpoint).ok();
+}
+
+#[test]
+fn a_resume_drops_the_half_written_tail_it_cannot_prove() {
+    let path = std::env::temp_dir().join("recon-cli-capture-half-line.jsonl");
+    let checkpoint = std::env::temp_dir().join("recon-cli-capture-half-line.jsonl.checkpoint.json");
+    for stale in [&path, &checkpoint] {
+        let _ = std::fs::remove_file(stale);
+    }
+    let path_arg = path.to_string_lossy().to_string();
+
+    // A capture killed between `write_all` and its newline. Those bytes are not
+    // what the checkpoint wrote, but everything before them is, so the resume must
+    // continue instead of refusing the whole window.
+    let stopped = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--chunk-limit",
+        "2",
+        "--out",
+        &path_arg,
+    ]);
+    assert_eq!(
+        stopped.status.code(),
+        Some(66),
+        "the fixture must stop short, stderr: {}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    let partial = match std::fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(e) => panic!("cannot read the proven prefix: {e}"),
+    };
+    let half = "{\"kind\":\"transfer\",\"id\":\"0xbeef\"";
+    if let Err(e) = std::fs::write(&path, format!("{partial}{half}")) {
+        panic!("cannot seed the half-written tail: {e}");
+    }
+
+    let resumed = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--chunk-limit",
+        "4",
+        "--resume",
+        "--out",
+        &path_arg,
+    ]);
+    assert!(
+        resumed.status.success(),
+        "a half-written tail must not block the resume, stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&resumed.stdout),
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&resumed.stdout);
+    assert!(stdout.contains("records=4"), "stdout was: {stdout}");
+    let stderr = String::from_utf8_lossy(&resumed.stderr);
+    assert!(
+        stderr.contains("dropped the half-written last line"),
+        "the resume must say it dropped the tail: {stderr}"
+    );
+
+    let body = match std::fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(e) => panic!("cannot read the resumed ledger: {e}"),
+    };
+    assert!(
+        body.ends_with('\n'),
+        "a finished ledger ends on a record boundary: {body}"
+    );
+    assert!(
+        !body.contains("0xbeef"),
+        "the half-written tail must not survive: {body}"
+    );
+    assert_eq!(
+        body.lines().filter(|l| !l.trim().is_empty()).count(),
+        4,
+        "resumed ledger: {body}"
+    );
+    assert!(
+        !std::path::Path::new(&checkpoint).exists(),
+        "a finished capture must clear its checkpoint"
+    );
+
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
 fn capture_refuses_two_range_sources_at_once() {
     let path = std::env::temp_dir().join("recon-cli-capture-conflict.jsonl");
     let path_arg = path.to_string_lossy().to_string();

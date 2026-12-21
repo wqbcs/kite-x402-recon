@@ -1,0 +1,2 @@
+mode=mock chain_id=2368 blocks=0..1000 receiver=0x2222222222222222222222222222222222222222 records=4 out=/home/user/Doubao/chats/38455917730228482/recon/docs/evidence/2026-12-21-resume-truncate/work/half.jsonl
+exit=0

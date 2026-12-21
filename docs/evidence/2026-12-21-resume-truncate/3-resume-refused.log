@@ -1,0 +1,2 @@
+2026-12-21T02:00:31.628966Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-21T02:00:31.632905Z ERROR recon: cannot resume: /home/user/Doubao/chats/38455917730228482/recon/docs/evidence/2026-12-21-resume-truncate/work/partial.jsonl is not the file this capture wrote (checkpoint sha256:a294ce3122f9224c9c3b10cee3a688d43a4a29abdb9fe1c26500efc7864a69fb, file sha256:dfc26b902c93b46c65c6ac2a1e3a41729477c132c5403b789e7fa7879547c98e); the prefix changed after the checkpoint, so re-capture the window or start a new output file

@@ -374,8 +374,9 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   over the path, keeps the record count and changes the bytes, and the run would otherwise finish and
   write a window certifying them. A half-written last line is trimmed to the last newline (logged
   with the dropped byte count) so a killed process cannot leave a truncated record that breaks the
-  JSONL. A fresh (non-`--resume`) capture discards any leftover checkpoint, because it is about to
-  replace the file. Checkpoint version 1 (count only) is refused rather than upgraded: it never named
+  JSONL — but only after the prefix in front of it is proven and counted, so a resume that refuses
+  leaves the file exactly as it found it. A fresh (non-`--resume`) capture discards any leftover
+  checkpoint, because it is about to replace the file. Checkpoint version 1 (count only) is refused rather than upgraded: it never named
   its bytes, so there is nothing to compare against.
 - `--chunk-limit` also bounds memory: records per request are capped by the page, and the ledger is
   appended chunk by chunk, so a wide window no longer needs the whole result in RAM.
@@ -384,8 +385,8 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   `queries=` and `splits=` so an operator can see how much a window cost.
 - Exit codes: `78` bad block range / receiver / missing token address / `--chunk-limit 1` / a
   refused resume / a `--to-block` above the tip, `69` RPC failure, `70` a captured record that will
-  not serialise, `73` cannot write the ledger or its checkpoint, `66` one block alone filled the
-  page (see above).
+  not serialise or a proven prefix that cannot be shortened, `73` cannot write the ledger or its
+  checkpoint, `66` one block alone filled the page (see above).
 - A range that ends above the tip is refused before the first query. Blocks above the head do not
   exist yet, and an `eth_getLogs` for them answers empty — the same answer a block with no transfers
   gives. Reading two zeros and calling the window complete would be a report that cannot be told

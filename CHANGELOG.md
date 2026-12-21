@@ -343,6 +343,24 @@ All notable changes to this project are documented here. Format follows
   such a run, so an old tip in a report is not mistaken for a stalled chain. Refused with exit `78`
   when the anchor is ahead of the tip.
 
+### Fixed
+
+- `capture --resume` refuses before it writes. The resume compares two things with the checkpoint —
+  how many records the file holds, and which bytes it wrote — and both are only meaningful on the
+  prefix the checkpoint describes, so a half-written last line has to be dropped first. That drop
+  ran before either comparison, so a run that was about to refuse still shortened the file on its way
+  to the refusal: one byte rewritten inside the prefix plus a half-line at the end came back as `78`
+  with the tail already gone, and the message ("the prefix changed after the checkpoint") described a
+  change the tool had just made itself. The resume now reads the file once, proves the prefix as a
+  whole (`sha256(raw)`) or up to the last newline (`sha256(raw[..cut])`, a crash rather than
+  tampering), and only then counts it and shortens it — so a refusal leaves the file exactly as it
+  was found and a crash still resumes. Shortening a proven prefix is a write failure (`70`) rather
+  than a usage error, because at that point the input is known good and the disk is what failed;
+  `prepare_resume` is gone, replaced by the pure `parse_records`. Tests: a seeded rewrite plus
+  half-line is refused with the file byte for byte and no window, the same half-line alone still
+  resumes to `records=4`. Raw output:
+  [`docs/evidence/2026-12-21-resume-truncate/`](docs/evidence/2026-12-21-resume-truncate/).
+
 ### Changed
 
 - `serve` now refuses the ledger states `scan` refuses instead of serving reports over them. A
