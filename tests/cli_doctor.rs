@@ -32,8 +32,10 @@ fn json_of(output: &std::process::Output) -> serde_json::Value {
 /// same instant and the loser rightly reports "in use". That is an honest
 /// `warn` beside a live service, but it is not what "the example install is
 /// healthy" means, and it made this suite fail on a runner that happened to
-/// schedule the cases together. Pin an ephemeral port for the two cases that
-/// expect `0`: the bind check still runs, it just cannot collide with a sibling.
+/// schedule the cases together. Pin an ephemeral port for the cases that expect
+/// `0`: the bind check still runs, it just cannot collide with a sibling — or, as
+/// on a host where an unrelated service already holds the example port, with a
+/// neighbour the suite cannot see at all.
 fn run_example(args: &[&str]) -> std::process::Output {
     match Command::new(env!("CARGO_BIN_EXE_recon"))
         .args(args)
@@ -238,7 +240,7 @@ fn doctor_says_whether_the_ledger_can_still_speak_for_its_window() {
         .to_str()
         .unwrap_or_else(|| panic!("temp config is not utf-8"));
 
-    let healthy = run(&["--config", config_arg, "doctor"]);
+    let healthy = run_example(&["--config", config_arg, "doctor"]);
     let text = String::from_utf8_lossy(&healthy.stdout).into_owned();
     assert_eq!(healthy.status.code(), Some(0), "{text}");
     assert!(text.contains("[ok  ] ledger.window"), "{text}");
@@ -254,7 +256,7 @@ fn doctor_says_whether_the_ledger_can_still_speak_for_its_window() {
     );
     std::fs::write(&ledger, edited).unwrap_or_else(|e| panic!("write ledger: {e}"));
 
-    let broken = run(&["--config", config_arg, "doctor"]);
+    let broken = run_example(&["--config", config_arg, "doctor"]);
     let text = String::from_utf8_lossy(&broken.stdout).into_owned();
     assert_eq!(
         broken.status.code(),
