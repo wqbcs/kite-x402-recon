@@ -1,6 +1,7 @@
 # A refused resume must not rewrite the file it refuses
 
 **Date:** 2026-12-21 · **Command:** `recon capture --resume` · **Fixtures:** bundled mock chain
+· **Collected on:** Linux (so the absolute paths inside the logs are that host's, not a test's)
 
 ## The defect
 
