@@ -92,7 +92,10 @@ docs/
    already narrowed to the receiver so unrelated volume never enters the process twice.
 3. `capture::ledger_from_transfers` maps each transfer to a `LedgerRecord` with the lowercased
    tx hash as id (`#2`, `#3` suffixes when one transaction emits several transfers).
-4. Write JSONL; nothing is signed, nothing is retried.
+4. Write JSONL; nothing is signed, nothing is retried. Before any of it, claim `<out>.lock` with
+   `create_new` and release it through a guard on every return path: append-and-advance is only sound
+   while one process owns the file, and a second capture pointed at the same path would interleave
+   chunks and counters, then sign the mixture with its own window.
 5. After each stored chunk, rewrite `<out>.checkpoint.json` with the question (chain, token,
    receiver, range, page size), the next block, the record count **and the digest of the file's
    bytes** — written only after the chunk is flushed and `fsync`ed, so the checkpoint can never be

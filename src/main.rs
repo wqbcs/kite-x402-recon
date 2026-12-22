@@ -1166,6 +1166,17 @@ async fn capture_ledger_records(
         tracing::error!("--chunk-limit {limit} cannot judge completeness; use at least 2");
         return Err(ExitCode::from(78));
     }
+    // One writer per ledger. Nothing below this line is safe to run twice against
+    // one path: the fresh branch replaces the file and its sidecars, the resume
+    // branch appends to it, and both advance a checkpoint whose digest describes
+    // their own bytes as if they were the only writer.
+    let _lock = match LedgerLock::acquire(out) {
+        Ok(lock) => lock,
+        Err(e) => {
+            tracing::error!("cannot capture: {e}");
+            return Err(ExitCode::from(73));
+        }
+    };
     let checkpoint_path = capture::checkpoint_path(out);
     let plan = capture::CapturePlan {
         token: config.chain.token_address.clone(),
@@ -1459,6 +1470,58 @@ fn write_checkpoint(
 
 /// Prepares a partial ledger for appending: drops a half-written last line and
 /// returns the ids already present, so resumed chunks cannot collide with them.
+/// Holds `<ledger>.lock` for as long as the capture that created it runs.
+///
+/// Two captures pointed at one path interleave records from two questions and
+/// counters that describe neither, and the window written at the end certifies
+/// the mixture. Creating the lock file with `create_new` is atomic, and the guard
+/// removes it on every return path — a `66`, a refused resume, a write failure —
+/// so a capture that stops early never locks the next one out.
+struct LedgerLock {
+    path: PathBuf,
+}
+
+impl LedgerLock {
+    fn acquire(out: &std::path::Path) -> std::result::Result<Self, String> {
+        let path = capture::lock_path(out);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                // A hint for the operator reading the message, not a liveness
+                // check: a pid can be reused, and the lock file is what decides.
+                let _ = writeln!(file, "pid {}", std::process::id());
+                Ok(Self { path })
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let held = std::fs::read_to_string(&path).unwrap_or_default();
+                let held = held.trim();
+                let held = if held.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {held}")
+                };
+                Err(format!(
+                    "{} is locked by another capture ({}{held}); remove that file only if no `recon capture` is running",
+                    out.display(),
+                    path.display()
+                ))
+            }
+            Err(e) => Err(format!("cannot create {} ({e})", path.display())),
+        }
+    }
+}
+
+impl Drop for LedgerLock {
+    fn drop(&mut self) {
+        // Best effort: a lock left behind blocks the next run, but failing here
+        // would report the capture's real outcome as this cleanup's error.
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// The ids a partial ledger holds, in file order.
 ///
 /// Pure: it reads `bytes` and nothing else, so the caller can prove those are the

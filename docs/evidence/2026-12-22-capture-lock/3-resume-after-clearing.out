@@ -1,0 +1,2 @@
+mode=mock chain_id=2368 blocks=0..1000 receiver=0x2222222222222222222222222222222222222222 records=4 out=D:\xinjian\contributions\PR\kite-rs\kite-x402-recon\docs\evidence\2026-12-22-capture-lock\work\partial.jsonl
+exit=0

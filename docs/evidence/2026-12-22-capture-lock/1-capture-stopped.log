@@ -1,0 +1,12 @@
+2026-12-22T03:39:05.125513Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-22T03:39:05.129232Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=0 to_block=1000 limit=2
+2026-12-22T03:39:05.140052Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=501 to_block=1000 limit=2
+2026-12-22T03:39:05.144623Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=751 to_block=1000 limit=2
+2026-12-22T03:39:05.149544Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=876 to_block=1000 limit=2
+2026-12-22T03:39:05.154995Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=939 to_block=1000 limit=2
+2026-12-22T03:39:05.165049Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=970 to_block=1000 limit=2
+2026-12-22T03:39:05.174661Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=986 to_block=1000 limit=2
+2026-12-22T03:39:05.190638Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=994 to_block=1000 limit=2
+2026-12-22T03:39:05.190950Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=994 to_block=997 limit=2
+2026-12-22T03:39:05.191231Z  WARN kite_x402_recon::capture: capture query came back full; splitting the block range from_block=994 to_block=995 limit=2
+2026-12-22T03:39:05.200463Z ERROR recon: capture cannot be complete: block 995 alone returned 2 transfers, its query limit; raise --chunk-limit or capture that block by a narrower filter

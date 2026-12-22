@@ -1,0 +1,2 @@
+2026-12-22T03:39:05.327452Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-22T03:39:05.330049Z ERROR recon: cannot capture: D:\xinjian\contributions\PR\kite-rs\kite-x402-recon\docs\evidence\2026-12-22-capture-lock\work\partial.jsonl is locked by another capture (D:\xinjian\contributions\PR\kite-rs\kite-x402-recon\docs\evidence\2026-12-22-capture-lock\work\partial.jsonl.lock, pid 999999); remove that file only if no `recon capture` is running

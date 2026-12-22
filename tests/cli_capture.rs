@@ -808,6 +808,122 @@ fn a_resume_drops_the_half_written_tail_it_cannot_prove() {
     std::fs::remove_file(&path).ok();
 }
 
+/// Two captures on one path do not overwrite each other, they interleave: one
+/// appends while the other counts from a checkpoint it read a moment ago, and the
+/// digest each writes describes a file neither of them produced. The lock makes
+/// the second run say so instead of corrupting the first.
+#[test]
+fn capture_refuses_a_ledger_another_run_is_writing() {
+    let path = std::env::temp_dir().join("recon-cli-capture-locked.jsonl");
+    let lock = std::env::temp_dir().join("recon-cli-capture-locked.jsonl.lock");
+    let checkpoint = std::env::temp_dir().join("recon-cli-capture-locked.jsonl.checkpoint.json");
+    for stale in [&path, &lock, &checkpoint] {
+        let _ = std::fs::remove_file(stale);
+    }
+    let path_arg = path.to_string_lossy().to_string();
+    if let Err(e) = std::fs::write(&lock, "pid 4242\n") {
+        panic!("cannot seed the lock: {e}");
+    }
+
+    let output = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--out",
+        &path_arg,
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(73),
+        "a locked ledger must be refused as a storage error, stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("is locked by another capture"),
+        "stderr was: {stderr}"
+    );
+    assert!(
+        stderr.contains("recon-cli-capture-locked.jsonl.lock"),
+        "the refusal must name the lock it found: {stderr}"
+    );
+    assert!(
+        stderr.contains("pid 4242"),
+        "the refusal must echo who holds it: {stderr}"
+    );
+    assert!(
+        !std::path::Path::new(&path).exists(),
+        "the refused run must not create or truncate the ledger"
+    );
+    assert!(
+        !std::path::Path::new(&checkpoint).exists(),
+        "the refused run must not touch the checkpoint"
+    );
+    let held = match std::fs::read_to_string(&lock) {
+        Ok(body) => body,
+        Err(e) => panic!("the refused run must leave the foreign lock alone: {e}"),
+    };
+    assert_eq!(held, "pid 4242\n", "the lock must not be rewritten");
+
+    std::fs::remove_file(&lock).ok();
+}
+
+/// The lock is the capture's, and it has to give it back on every way out: a
+/// finished window, a `66` on a saturated block, a refused resume. Only the last
+/// of those left a file behind in an earlier draft, so all three are checked.
+#[test]
+fn capture_gives_its_lock_back_on_every_way_out() {
+    let path = std::env::temp_dir().join("recon-cli-capture-unlocked.jsonl");
+    let lock = std::env::temp_dir().join("recon-cli-capture-unlocked.jsonl.lock");
+    let checkpoint = std::env::temp_dir().join("recon-cli-capture-unlocked.jsonl.checkpoint.json");
+    for stale in [&path, &lock, &checkpoint] {
+        let _ = std::fs::remove_file(stale);
+    }
+    let path_arg = path.to_string_lossy().to_string();
+
+    let finished = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--out",
+        &path_arg,
+    ]);
+    assert!(
+        finished.status.success(),
+        "capture failed: {}",
+        String::from_utf8_lossy(&finished.stderr)
+    );
+    assert!(!lock.exists(), "a finished capture must remove its lock");
+
+    let stopped = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--chunk-limit",
+        "2",
+        "--out",
+        &path_arg,
+    ]);
+    assert_eq!(
+        stopped.status.code(),
+        Some(66),
+        "the fixture must stop short, stderr: {}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    assert!(
+        !lock.exists(),
+        "a capture that stopped early must still remove its lock"
+    );
+    assert!(
+        checkpoint.exists(),
+        "the checkpoint is what a resume needs, and it must survive"
+    );
+
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&checkpoint).ok();
+}
+
 #[test]
 fn capture_refuses_two_range_sources_at_once() {
     let path = std::env::temp_dir().join("recon-cli-capture-conflict.jsonl");

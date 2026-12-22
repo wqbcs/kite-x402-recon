@@ -273,7 +273,9 @@ Two things to know:
   matches exits `78` (`is not the file this capture wrote`) and leaves the file and checkpoint alone,
   byte for byte — the half-written line it would drop is dropped only once the prefix in front of it
   is proven, so a refusal never edits the evidence it refuses. Re-capture, or point at a new output
-  file.
+  file. Two runs on one path are refused outright: `capture` holds `<out>.lock` while it appends, so
+  a second run exits `73` instead of interleaving chunks and counters into a file whose window would
+  certify a mixture of both.
 - **A captured ledger says which blocks it read.** `capture` writes `<out>.window.json` beside the
   ledger (`version`, `chain_id`, `token`, `receiver`, `from_block`, `to_block`, `records`, and the
   digest of the ledger's own bytes), and `scan` reads it before resolving any window. A search

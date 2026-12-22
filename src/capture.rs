@@ -421,6 +421,23 @@ pub fn window_path(out: &std::path::Path) -> std::path::PathBuf {
     out.with_file_name(name)
 }
 
+/// Path of the write lock that belongs to a captured ledger.
+///
+/// `capture` appends chunk by chunk and updates the checkpoint behind the bytes,
+/// so two runs pointed at one path do not merely overwrite each other: they
+/// interleave records from two questions and counters that describe neither. The
+/// digest and the count then describe a file neither run wrote, which is exactly
+/// what every reader in this crate refuses to notice later.
+#[must_use]
+pub fn lock_path(out: &std::path::Path) -> std::path::PathBuf {
+    let mut name = out
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".lock");
+    out.with_file_name(name)
+}
+
 /// What a captured ledger can speak for: the blocks it read end to end, and the
 /// question it read them for.
 ///

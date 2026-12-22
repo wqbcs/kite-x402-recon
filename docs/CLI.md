@@ -380,13 +380,21 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   its bytes, so there is nothing to compare against.
 - `--chunk-limit` also bounds memory: records per request are capped by the page, and the ledger is
   appended chunk by chunk, so a wide window no longer needs the whole result in RAM.
+- **One writer per ledger.** Before it touches the ledger, its checkpoint or its window, `capture`
+  creates `<out>.lock` (atomic `create_new`) and writes `pid <n>` into it. Two runs on one `--out`
+  would otherwise interleave chunks and counters, and the window written at the end would certify
+  records, a count and bytes belonging to different runs. A second run exits `73` naming the lock and
+  the pid it holds, and leaves the ledger byte for byte; the lock is removed on every exit path — a
+  finished window, a `66`, a refused resume, a write failure — so a stopped capture never locks the
+  next one out. The lock is advisory and disappears when the process does; a run killed outright
+  leaves it behind, so the message names the file instead of promising a live run.
 - A block range is read to the end regardless of how many transfers it holds; capture exits `0`
   even when zero transfers were found (an empty receiver is a valid answer). Progress is logged as
   `queries=` and `splits=` so an operator can see how much a window cost.
 - Exit codes: `78` bad block range / receiver / missing token address / `--chunk-limit 1` / a
   refused resume / a `--to-block` above the tip, `69` RPC failure, `70` a captured record that will
   not serialise or a proven prefix that cannot be shortened, `73` cannot write the ledger or its
-  checkpoint, `66` one block alone filled the page (see above).
+  checkpoint, or another capture holds its lock, `66` one block alone filled the page (see above).
 - A range that ends above the tip is refused before the first query. Blocks above the head do not
   exist yet, and an `eth_getLogs` for them answers empty — the same answer a block with no transfers
   gives. Reading two zeros and calling the window complete would be a report that cannot be told

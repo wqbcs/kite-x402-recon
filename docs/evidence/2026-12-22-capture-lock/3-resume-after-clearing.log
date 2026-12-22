@@ -1,0 +1,2 @@
+2026-12-22T03:39:05.387342Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-22T03:39:05.418573Z  INFO recon: ledger captured records=4 queries=1 splits=0 path=D:\xinjian\contributions\PR\kite-rs\kite-x402-recon\docs\evidence\2026-12-22-capture-lock\work\partial.jsonl from_block=0 to_block=1000 start_block=995 receiver=0x2222222222222222222222222222222222222222

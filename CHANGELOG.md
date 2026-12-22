@@ -7,6 +7,20 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `capture` takes a lock on its ledger. Chunks are appended one at a time and the checkpoint is
+  advanced behind them, so two runs on one `--out` do not overwrite each other — they interleave:
+  a resume reads a checkpoint the other run is still advancing, both write digests of the file as it
+  looked at their instant, and the window at the end certifies records, a count and bytes that each
+  belong to a different run. That is the one failure this tool exists to make impossible. The run now
+  creates `<out>.lock` with `create_new` (atomic) before it touches the ledger, its checkpoint or its
+  window, records `pid <n>` in it as a hint, and removes it on every return path — a finished window,
+  a `66` on a saturated block, a refused resume, a write failure — through an RAII guard, so a
+  capture that stops early never locks the next one out. A second run is refused `73` (storage, not
+  usage: the command line is right, the state is not) naming the lock, the pid it holds and the
+  remedy; the refused run leaves the ledger byte for byte. `capture::lock_path` is public beside
+  `checkpoint_path` and `window_path`. Tests: a seeded lock refuses the run without creating or
+  truncating anything, and the lock is gone after a finished capture and after a `66`. Raw output:
+  [`docs/evidence/2026-12-22-capture-lock/`](docs/evidence/2026-12-22-capture-lock/).
 - Checkpoint `version` 2: `capture --resume` names the bytes it continues. The checkpoint recorded
   how many records were on disk, which catches a truncated prefix and nothing else — one record
   rewritten in place, or another capture copied over the path, keeps the count and changes the
