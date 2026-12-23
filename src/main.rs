@@ -1798,18 +1798,20 @@ async fn doctor(
     };
     // The sidecar `scan` will read, read here first: a ledger whose window no
     // longer describes it is a 66 in the middle of an audit otherwise.
-    let window_probe = kite_x402_recon::doctor::WindowProbe::resolve(
-        config,
-        match config.ledger.kind {
-            kite_x402_recon::config::LedgerKind::Http => None,
-            _ => Some(std::path::Path::new(config.ledger.path.as_str())),
-        },
-    );
+    let ledger_file = match config.ledger.kind {
+        kite_x402_recon::config::LedgerKind::Http => None,
+        _ => Some(std::path::Path::new(config.ledger.path.as_str())),
+    };
+    let window_probe = kite_x402_recon::doctor::WindowProbe::resolve(config, ledger_file);
+    // The lock `capture` would take is the one finding doctor cannot make for
+    // the operator later: `73` is the only symptom, and only if they retry.
+    let lock_probe = kite_x402_recon::doctor::LockProbe::resolve(ledger_file);
     for check in kite_x402_recon::doctor::local_checks(
         config,
         ledger_desc.as_deref(),
         &records,
         &window_probe,
+        &lock_probe,
         config.api_token().is_some(),
         &bind,
     ) {

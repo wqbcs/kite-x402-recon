@@ -168,7 +168,7 @@ the fact and the fix in one pass, without writing anything:
 
 ```text
 $ recon --config recon.example.toml doctor
-recon doctor: mode=mock chain_id=2368 checks=11
+recon doctor: mode=mock chain_id=2368 checks=12
 [ok  ] config     chain 2368 (mock) · ledger fixtures/ledger.jsonl · receiver 0x2222…2222 · window 60m
 [skip] chain.id   mock fixture; nothing to compare with chain.chain_id 2368
 [ok  ] chain.tip  block 1000 in 0 ms
@@ -177,10 +177,11 @@ recon doctor: mode=mock chain_id=2368 checks=11
 [ok  ] token.symbol token reports symbol USDT
 [ok  ] ledger     file:fixtures/ledger.jsonl holds 7 records
 [skip] ledger.window no window beside the ledger: it cannot say which blocks it read, so `scan` only refuses ranges its records contradict
+[ok  ] ledger.lock no capture holds fixtures/ledger.jsonl.lock: this ledger is free to write
 [ok  ] server.bind 127.0.0.1:8081 is free to bind
 [ok  ] auth       no token in $RECON_API_TOKEN; loopback bind, unauthenticated by design
 [ok  ] alerts     push alerts disabled; flips are visible on /api/v1/changes?since=
-summary: 9 ok, 0 warn, 0 fail, 2 skip (exit 0)
+summary: 9 ok, 0 warn, 0 fail, 3 skip (exit 0)
 ```
 
 That block is the output of running the command in a checkout (`mode=mock` replays the bundled
@@ -198,6 +199,14 @@ re-capture named. A `<path>.checkpoint.json` beside the ledger is a `fail` too, 
 the fix: the capture stopped, the file is a prefix of a window, and every other reader refuses it. A
 ledger with neither is a `skip`, not a finding: a gateway ledger and one written before this feature
 both simply make no claim, and saying so is different from claiming a window that cannot be checked.
+
+`ledger.lock` is the other half of that story. `capture` holds `<path>.lock` while it writes, so a
+lock on disk means one of two things — a capture is writing this ledger right now, or one was killed
+before it could remove the file — and the two are the same file, so the line is a `warn` that names
+the pid inside and the removal, not a pass doctor cannot support. It is worth reading because the
+killed case has no other symptom: the next `capture` on that ledger answers `73`, and only if
+somebody retries. Doctor never takes or removes the lock; confirming that no `recon capture` is
+running is the operator's call, since a pid can be reused.
 
 Exit codes are a CI gate: `0` healthy, `1` warnings only (alerts off, a port already claimed by the
 service you are checking), `2` a check failed — a report from this configuration cannot be trusted

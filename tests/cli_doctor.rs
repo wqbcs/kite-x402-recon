@@ -325,3 +325,61 @@ fn a_stopped_capture_is_a_failure_that_names_the_resume() {
     assert!(text.contains("prefix of a window"), "{text}");
     assert!(text.contains("--resume"), "{text}");
 }
+/// The lock `capture` takes is the one finding with no other early sign: a
+/// killed capture leaves `<ledger>.lock` behind, `capture` then refuses that
+/// ledger with `73`, and nothing else in the output mentions the file. Doctor
+/// names it — with both readings, because the same file also belongs to a
+/// capture that is writing the ledger right now.
+#[test]
+fn doctor_names_a_lock_left_beside_the_ledger() {
+    let dir = std::env::temp_dir().join(format!("recon_doctor_held_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("cannot create temp dir: {e}"));
+    let ledger = dir.join("ledger.jsonl");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/ledger.jsonl"),
+        &ledger,
+    )
+    .unwrap_or_else(|e| panic!("cannot copy the fixture ledger: {e}"));
+    let ledger_arg = ledger
+        .to_str()
+        .unwrap_or_else(|| panic!("temp path is not utf-8"))
+        .replace('\\', "/");
+    let config = config_with("held", &ledger_arg, "");
+    let config_arg = config
+        .to_str()
+        .unwrap_or_else(|| panic!("temp config is not utf-8"));
+
+    let free = run_example(&["--config", config_arg, "doctor"]);
+    let text = String::from_utf8_lossy(&free.stdout).into_owned();
+    assert_eq!(free.status.code(), Some(0), "{text}");
+    assert!(text.contains("[ok  ] ledger.lock"), "{text}");
+
+    // Exactly what a `SIGKILL` between `acquire` and `Drop` leaves behind.
+    let lock = format!("{ledger_arg}.lock");
+    std::fs::write(&lock, "pid 424242\n").unwrap_or_else(|e| panic!("cannot write lock: {e}"));
+
+    let held = run_example(&["--config", config_arg, "doctor"]);
+    let text = String::from_utf8_lossy(&held.stdout).into_owned();
+    assert_eq!(
+        held.status.code(),
+        Some(1),
+        "a held lock is a warning, not a block:\n{text}"
+    );
+    assert!(text.contains("[warn] ledger.lock"), "{text}");
+    assert!(text.contains("pid 424242"), "{text}");
+    assert!(text.contains("exit 73"), "the refusal it prevents: {text}");
+    // Doctor is a read-only auditor: looking at the lock must not clear it.
+    assert!(
+        std::path::Path::new(&lock).exists(),
+        "doctor removed a lock it was asked to look at"
+    );
+
+    std::fs::remove_file(&lock).ok();
+    let released = run_example(&["--config", config_arg, "doctor"]);
+    assert_eq!(
+        released.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&released.stdout)
+    );
+}

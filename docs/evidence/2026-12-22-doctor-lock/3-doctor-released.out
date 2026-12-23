@@ -1,0 +1,16 @@
+2026-12-23T01:49:48.643760Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+recon doctor: mode=mock chain_id=2368 checks=12
+[ok  ] config     chain 2368 (mock) · ledger /tmp/tmp.9miV5hjt3q/ledger.jsonl · receiver 0x2222222222222222222222222222222222222222 · window 60m
+[skip] chain.id   mock fixture; nothing to compare with chain.chain_id 2368
+[ok  ] chain.tip  block 1000 in 0 ms
+[skip] window.coverage watch is off: a poll-driven service reconciles when asked, so no two runs have to tile
+[ok  ] token      0x3333333333333333333333333333333333333333 reports 6 decimals, matching config
+[ok  ] token.symbol token reports symbol USDT
+[ok  ] ledger     file:/tmp/tmp.9miV5hjt3q/ledger.jsonl holds 7 records
+[skip] ledger.window no window beside the ledger: it cannot say which blocks it read, so `scan` only refuses ranges its records contradict
+[ok  ] ledger.lock no capture holds /tmp/tmp.9miV5hjt3q/ledger.jsonl.lock: this ledger is free to write
+[ok  ] server.bind 127.0.0.1:0 is free to bind
+[ok  ] auth       no token in $RECON_API_TOKEN; loopback bind, unauthenticated by design
+[ok  ] alerts     push alerts disabled; flips are visible on /api/v1/changes?since=
+summary: 9 ok, 0 warn, 0 fail, 3 skip (exit 0)
+2026-12-23T01:49:48.646895Z  INFO recon: doctor finished ok=9 warn=0 fail=0 skip=3 exit_code=0

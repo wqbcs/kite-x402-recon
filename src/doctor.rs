@@ -226,12 +226,14 @@ pub fn local_checks(
     ledger_desc: Option<&str>,
     records: &crate::error::Result<Vec<LedgerRecord>>,
     window: &WindowProbe,
+    lock: &LockProbe,
     api_token_present: bool,
     bind: &BindProbe,
 ) -> Vec<Check> {
     vec![
         ledger_check(config, ledger_desc, records),
         window_check(window),
+        lock_check(lock),
         bind_check(bind),
         auth_check(config, api_token_present, bind),
         alert_check(config),
@@ -533,6 +535,80 @@ impl WindowProbe {
     }
 }
 
+/// The lock a `recon capture` takes on the ledger it writes.
+///
+/// `capture` creates `<ledger>.lock` before it reads a checkpoint and removes it
+/// on every way out, so a lock that is still there means one of two things: a
+/// capture is writing this ledger right now, or one was killed before it could
+/// remove the file. Doctor cannot tell those apart — the pid inside is a hint,
+/// and pids are reused — so it names both and leaves the decision to the
+/// operator instead of reporting a pass or a failure it cannot support.
+#[derive(Debug)]
+pub enum LockProbe {
+    /// Not a local file: no capture writes a lock beside an HTTP ledger.
+    NotAFile,
+    /// Free to write: the lock a capture would take is not there.
+    Free { lock: std::path::PathBuf },
+    /// Taken. `pid` is the lock file's own content, kept verbatim.
+    Held {
+        lock: std::path::PathBuf,
+        pid: Option<String>,
+    },
+}
+
+impl LockProbe {
+    /// Looks for the lock beside `path`. Reads only: it never takes the lock,
+    /// never removes it, and never opens the ledger.
+    #[must_use]
+    pub fn resolve(path: Option<&std::path::Path>) -> Self {
+        let Some(path) = path else {
+            return Self::NotAFile;
+        };
+        let lock = crate::capture::lock_path(path);
+        if !lock.exists() {
+            return Self::Free { lock };
+        }
+        let pid = std::fs::read_to_string(&lock)
+            .ok()
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty());
+        Self::Held { lock, pid }
+    }
+}
+
+fn lock_check(probe: &LockProbe) -> Check {
+    match probe {
+        LockProbe::NotAFile => Check::skip(
+            "ledger.lock",
+            "ledger is an HTTP endpoint: `recon capture` writes no lock beside it",
+        ),
+        LockProbe::Free { lock } => Check::ok(
+            "ledger.lock",
+            format!(
+                "no capture holds {}: this ledger is free to write",
+                lock.display()
+            ),
+        ),
+        LockProbe::Held { lock, pid } => {
+            let holder = match pid {
+                Some(pid) => format!(" by a capture that wrote `{pid}`"),
+                None => String::new(),
+            };
+            Check::warn(
+                "ledger.lock",
+                format!(
+                    "{} is held{holder}: a capture may be writing this ledger, or a killed one left the file behind",
+                    lock.display()
+                ),
+                format!(
+                    "once no `recon capture` is running, remove {} — until then `capture` refuses this ledger with exit 73",
+                    lock.display()
+                ),
+            )
+        }
+    }
+}
+
 fn window_check(probe: &WindowProbe) -> Check {
     match probe {
         WindowProbe::NotAFile => Check::skip(
@@ -715,6 +791,9 @@ mod tests {
             Some("fixtures/ledger.jsonl"),
             &Ok(vec![record("a", None)]),
             &WindowProbe::Unclaimed,
+            &LockProbe::Free {
+                lock: "/tmp/ledger.jsonl.lock".into(),
+            },
             true,
             &BindProbe::Free(
                 "127.0.0.1:8081"
@@ -906,6 +985,72 @@ mod tests {
             "{}",
             proven.detail
         );
+    }
+
+    /// The lock `capture` takes is invisible in every report and only shows up
+    /// as a `73` if the operator happens to retry. It therefore has to be named
+    /// here — with both readings, because a live capture and a killed one leave
+    /// the same file behind and doctor cannot tell them apart.
+    #[test]
+    fn a_lock_on_the_ledger_is_a_warning_that_names_both_readings() {
+        let free = lock_check(&LockProbe::Free {
+            lock: "/data/ledger.jsonl.lock".into(),
+        });
+        assert_eq!(free.status, Status::Ok);
+        assert!(free.detail.contains("free to write"), "{}", free.detail);
+        assert!(free.fix.is_none(), "a pass carries no fix");
+
+        let held = lock_check(&LockProbe::Held {
+            lock: "/data/ledger.jsonl.lock".into(),
+            pid: Some("pid 4242".into()),
+        });
+        assert_eq!(held.status, Status::Warn, "a lock may be legitimate");
+        assert!(held.detail.contains("pid 4242"), "{}", held.detail);
+        assert!(held.detail.contains("may be writing"), "{}", held.detail);
+        let fix = held.fix.as_deref().unwrap_or_default();
+        assert!(fix.contains("recon capture"), "{fix}");
+        assert!(
+            fix.contains("exit 73"),
+            "the refusal it prevents must be named: {fix}"
+        );
+
+        // A lock whose content cannot be read is still a lock: the file decides,
+        // the pid is only a hint.
+        let unreadable = lock_check(&LockProbe::Held {
+            lock: "/data/ledger.jsonl.lock".into(),
+            pid: None,
+        });
+        assert_eq!(unreadable.status, Status::Warn);
+        assert!(unreadable.fix.is_some());
+
+        let remote = lock_check(&LockProbe::NotAFile);
+        assert_eq!(remote.status, Status::Skip);
+        assert!(remote.fix.is_none(), "a skip carries no fix");
+    }
+
+    #[test]
+    fn resolve_reads_the_lock_beside_the_ledger_and_never_takes_it() {
+        let dir = std::env::temp_dir().join(format!("recon_doctor_lock_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("temp dir: {e}"));
+        let ledger = dir.join("ledger.jsonl");
+        assert!(matches!(LockProbe::resolve(None), LockProbe::NotAFile));
+        match LockProbe::resolve(Some(&ledger)) {
+            LockProbe::Free { lock } => assert_eq!(lock, crate::capture::lock_path(&ledger)),
+            other => panic!("expected a free lock, got {other:?}"),
+        }
+        let lock = crate::capture::lock_path(&ledger);
+        std::fs::write(&lock, "pid 4242\n").unwrap_or_else(|e| panic!("write lock: {e}"));
+        match LockProbe::resolve(Some(&ledger)) {
+            LockProbe::Held { pid, .. } => assert_eq!(pid.as_deref(), Some("pid 4242")),
+            other => panic!("expected a held lock, got {other:?}"),
+        }
+        // Resolving is read-only: the file is still exactly what the other
+        // process wrote, and looking at it did not remove it.
+        assert_eq!(
+            std::fs::read_to_string(&lock).unwrap_or_default(),
+            "pid 4242\n"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

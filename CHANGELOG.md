@@ -7,6 +7,21 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- `doctor` reads the lock `capture` takes (`ledger.lock`). The lock made a second writer impossible
+  but left one state nothing reported: a capture killed between `acquire` and `Drop` (a `SIGKILL`, a
+  `kill -9` in a CI step) keeps `<ledger>.lock`, and the next `capture` on that ledger answers `73`
+  — the only symptom, and only if somebody retries. `doctor` now resolves the same path
+  `capture::lock_path` builds and states one of three things without taking, removing or writing
+  anything: the lock is not there (`ok`, the ledger is free to write), it is there (`warn`, naming
+  the pid the file carries — it may belong to a capture writing the ledger right now, or to one that
+  was killed, and the two are the same file), or the ledger is an HTTP endpoint and no capture ever
+  writes a lock beside it (`skip`). The warning's `fix:` is the removal plus the refusal it prevents
+  (`exit 73`), because confirming that no `recon capture` is running is the operator's call — a pid
+  can be reused. Tests: the probe never removes the file it reads, the three statuses carry the fix
+  rule (a `warn` has one, `ok`/`skip` do not), and a CLI case seeds the lock a `SIGKILL` leaves,
+  sees `[warn] ledger.lock` with `pid 424242` and exit `1`, confirms the file is still there after
+  the read, then removes it and sees `[ok  ] ledger.lock` and exit `0`. Raw output:
+  [`docs/evidence/2026-12-22-doctor-lock/`](docs/evidence/2026-12-22-doctor-lock/).
 - `capture` takes a lock on its ledger. Chunks are appended one at a time and the checkpoint is
   advanced behind them, so two runs on one `--out` do not overwrite each other — they interleave:
   a resume reads a checkpoint the other run is still advancing, both write digests of the file as it
