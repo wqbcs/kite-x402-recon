@@ -5,6 +5,22 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `capture` writes the window before it removes the checkpoint. The checkpoint is the only record that
+  the range was read to the end; the window is the evidence a reader trusts, and `scan`/`serve`/
+  `doctor` believe it. The removal used to come first, so a kill between the two steps left a complete
+  ledger with neither: `--resume` answered `no checkpoint at …` (`78`) and every reader saw a file
+  that makes no claim, which meant re-capturing the whole window — for a wide range, the entire cost
+  of the run, paid again. In this order a kill leaves either a checkpoint a resume finishes from, or
+  a window and a checkpoint the resume simply clears. A window that cannot be written now exits `73`
+  *before* the checkpoint goes, keeps it, and says so (`the checkpoint is kept; capture --resume
+  writes the window once that path is writable`), so the evidence survives a full disk or a path
+  replaced by a directory. Test: a capture whose sidecar staging path is occupied exits `73` with the
+  whole range on disk and the checkpoint intact, and the resume that follows writes the window and
+  clears the checkpoint without rewriting one byte of the ledger. Raw output:
+  [`docs/evidence/2026-12-23-window-before-checkpoint/`](docs/evidence/2026-12-23-window-before-checkpoint/).
+
 ### Added
 
 - `doctor` reads the lock `capture` takes (`ledger.lock`). The lock made a second writer impossible

@@ -924,6 +924,114 @@ fn capture_gives_its_lock_back_on_every_way_out() {
     std::fs::remove_file(&checkpoint).ok();
 }
 
+/// The window is the evidence; the checkpoint is the only thing that says the
+/// range was read to the end. A kill between the two steps used to leave a
+/// complete ledger with neither: no window for a reader to trust, no checkpoint
+/// for `--resume` to continue, so the whole range had to be captured again.
+/// `capture` now writes the window first, and this is what that buys — a window
+/// that cannot be written keeps the checkpoint, and the resume finishes the run
+/// without re-reading the chain.
+#[test]
+fn a_window_that_cannot_be_written_keeps_the_checkpoint_a_resume_needs() {
+    let path = std::env::temp_dir().join("recon-cli-capture-window-write.jsonl");
+    let checkpoint =
+        std::env::temp_dir().join("recon-cli-capture-window-write.jsonl.checkpoint.json");
+    let window = std::env::temp_dir().join("recon-cli-capture-window-write.jsonl.window.json");
+    let window_tmp =
+        std::env::temp_dir().join("recon-cli-capture-window-write.jsonl.window.json.tmp");
+    let lock = std::env::temp_dir().join("recon-cli-capture-window-write.jsonl.lock");
+    for stale in [&window, &path, &checkpoint, &lock] {
+        if stale.is_dir() {
+            let _ = std::fs::remove_dir_all(stale);
+        } else {
+            let _ = std::fs::remove_file(stale);
+        }
+    }
+    let path_arg = path.to_string_lossy().to_string();
+    // A directory where the sidecar is staged: the range is read end to end and
+    // only the last write fails. The path of the window itself stays usable, so
+    // the run is not refused at the start by the stale-sidecar cleanup.
+    if let Err(e) = std::fs::create_dir_all(&window_tmp) {
+        panic!("cannot occupy the sidecar staging path: {e}");
+    }
+
+    let blocked = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--out",
+        &path_arg,
+    ]);
+    assert_eq!(
+        blocked.status.code(),
+        Some(73),
+        "an unwritable window is a storage error, stderr: {}",
+        String::from_utf8_lossy(&blocked.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&blocked.stderr);
+    assert!(
+        stderr.contains("cannot write") && stderr.contains("window.json"),
+        "the failure must name the window it could not write: {stderr}"
+    );
+    assert!(
+        stderr.contains("checkpoint is kept"),
+        "the run must say what it left behind for a resume: {stderr}"
+    );
+    assert!(
+        checkpoint.exists(),
+        "the checkpoint is the only record that the range was read; it must survive"
+    );
+    assert!(
+        !lock.exists(),
+        "the lock is given back even on this failure"
+    );
+    let body = match std::fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(e) => panic!("the ledger itself was written before the window: {e}"),
+    };
+    assert_eq!(
+        body.lines().filter(|line| !line.trim().is_empty()).count(),
+        4,
+        "the whole range was captured before the window write failed: {body}"
+    );
+
+    // The path becomes writable again: the resume has nothing left to read and
+    // still finishes the run, instead of demanding a re-capture.
+    if let Err(e) = std::fs::remove_dir(&window_tmp) {
+        panic!("cannot free the sidecar staging path: {e}");
+    }
+    let resumed = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--resume",
+        "--out",
+        &path_arg,
+    ]);
+    assert!(
+        resumed.status.success(),
+        "the resume must finish what the window write interrupted, stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&resumed.stdout),
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    assert!(
+        window.is_file(),
+        "the resume must write the window the interrupted run could not"
+    );
+    assert!(!checkpoint.exists(), "and only then clear the checkpoint");
+    let after = match std::fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(e) => panic!("cannot read the finished ledger: {e}"),
+    };
+    assert_eq!(
+        after, body,
+        "a resume with nothing left to read must not rewrite the ledger"
+    );
+
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&window).ok();
+}
+
 #[test]
 fn capture_refuses_two_range_sources_at_once() {
     let path = std::env::temp_dir().join("recon-cli-capture-conflict.jsonl");

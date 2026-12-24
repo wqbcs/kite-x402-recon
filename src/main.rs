@@ -1403,19 +1403,31 @@ async fn capture_ledger_records(
         }
     };
 
-    // The range is read end to end; the checkpoint has served its purpose.
+    // State what this file can speak for, beside it. The ledger alone cannot:
+    // its records name where they landed, not which blocks were read, so a
+    // judge with a wider window would call the rest clean. The window is written
+    // *before* the checkpoint is removed, because the checkpoint is the only
+    // thing that says the range was read to the end: deleting it first leaves a
+    // kill between the two steps with a complete ledger that `--resume` cannot
+    // continue (no checkpoint) and no reader can prove (no window), so the whole
+    // range would have to be re-captured. In this order a kill leaves either a
+    // checkpoint a resume can finish from, or a window and a checkpoint that a
+    // resume simply clears.
+    let proven = capture::LedgerWindow::new(&plan, config.chain.chain_id, checkpoint.records);
+    if let Err(e) = capture::write_window(out, &proven) {
+        tracing::error!("cannot write {}: {e}", capture::window_path(out).display());
+        tracing::warn!(
+            path = %checkpoint_path.display(),
+            "the checkpoint is kept; `capture --resume` writes the window once that path is writable"
+        );
+        return Err(ExitCode::from(73));
+    }
+    // The range is read end to end and the window says so; only now has the
+    // checkpoint nothing left to prove.
     match std::fs::remove_file(&checkpoint_path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => tracing::warn!("cannot remove {}: {e}", checkpoint_path.display()),
-    }
-    // State what this file can speak for, beside it. The ledger alone cannot:
-    // its records name where they landed, not which blocks were read, so a
-    // judge with a wider window would call the rest clean.
-    let proven = capture::LedgerWindow::new(&plan, config.chain.chain_id, checkpoint.records);
-    if let Err(e) = capture::write_window(out, &proven) {
-        tracing::error!("cannot write {}: {e}", capture::window_path(out).display());
-        return Err(ExitCode::from(73));
     }
     tracing::info!(
         records = checkpoint.records,

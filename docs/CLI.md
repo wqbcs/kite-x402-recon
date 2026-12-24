@@ -378,6 +378,13 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   leaves the file exactly as it found it. A fresh (non-`--resume`) capture discards any leftover
   checkpoint, because it is about to replace the file. Checkpoint version 1 (count only) is refused rather than upgraded: it never named
   its bytes, so there is nothing to compare against.
+- **The window is written before the checkpoint is removed.** The checkpoint is the only record that
+  the range was read to the end; the window is the evidence a reader trusts. Deleting the checkpoint
+  first left a kill between the two steps with a complete ledger that no reader can prove (no window)
+  and no `--resume` can continue (no checkpoint), so the whole range had to be captured again. In
+  this order a kill leaves either a checkpoint a resume finishes from, or a window and a checkpoint
+  the resume simply clears; and a window that cannot be written exits `73`, keeps the checkpoint and
+  says so, so the run can be finished once the path is writable.
 - `--chunk-limit` also bounds memory: records per request are capped by the page, and the ledger is
   appended chunk by chunk, so a wide window no longer needs the whole result in RAM.
 - **One writer per ledger.** Before it touches the ledger, its checkpoint or its window, `capture`
