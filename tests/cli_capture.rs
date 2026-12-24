@@ -1033,6 +1033,113 @@ fn a_window_that_cannot_be_written_keeps_the_checkpoint_a_resume_needs() {
 }
 
 #[test]
+fn a_resume_finishes_a_run_killed_between_the_window_and_the_checkpoint() {
+    // `capture` writes the sidecar before it removes the checkpoint, so a kill in
+    // between leaves a ledger with both files: the window already describes it,
+    // and the checkpoint still says the range was read. Nothing is left to read,
+    // so the resume must only finish the paperwork.
+    let path = std::env::temp_dir().join("recon-cli-capture-race.jsonl");
+    let checkpoint = std::env::temp_dir().join("recon-cli-capture-race.jsonl.checkpoint.json");
+    let window = std::env::temp_dir().join("recon-cli-capture-race.jsonl.window.json");
+    let window_tmp = std::env::temp_dir().join("recon-cli-capture-race.jsonl.window.json.tmp");
+    let donor_path = std::env::temp_dir().join("recon-cli-capture-race-donor.jsonl");
+    let donor_window = std::env::temp_dir().join("recon-cli-capture-race-donor.jsonl.window.json");
+    for stale in [&path, &checkpoint, &window, &donor_path, &donor_window] {
+        if stale.is_dir() {
+            let _ = std::fs::remove_dir_all(stale);
+        } else {
+            let _ = std::fs::remove_file(stale);
+        }
+    }
+    let path_arg = path.to_string_lossy().to_string();
+
+    if let Err(e) = std::fs::create_dir_all(&window_tmp) {
+        panic!("cannot occupy the sidecar staging path: {e}");
+    }
+    let interrupted = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--out",
+        &path_arg,
+    ]);
+    assert_eq!(
+        interrupted.status.code(),
+        Some(73),
+        "the interrupted run must stop on the window write, stderr: {}",
+        String::from_utf8_lossy(&interrupted.stderr)
+    );
+    let body = match std::fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(e) => panic!("the range was read before the window write failed: {e}"),
+    };
+
+    // The same range captured without the block: its sidecar describes the same
+    // bytes, so it is the window the killed run would have left behind.
+    let donor_arg = donor_path.to_string_lossy().to_string();
+    let donor = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--out",
+        &donor_arg,
+    ]);
+    assert!(
+        donor.status.success(),
+        "the donor capture failed: {}",
+        String::from_utf8_lossy(&donor.stderr)
+    );
+    if let Err(e) = std::fs::copy(&donor_window, &window) {
+        panic!("cannot stage the window the killed run left behind: {e}");
+    }
+    if let Err(e) = std::fs::remove_dir(&window_tmp) {
+        panic!("cannot free the sidecar staging path: {e}");
+    }
+    assert!(checkpoint.exists(), "the killed run keeps its checkpoint");
+
+    let resumed = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--resume",
+        "--out",
+        &path_arg,
+    ]);
+    assert!(
+        resumed.status.success(),
+        "a resume with nothing left to read must finish, stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&resumed.stdout),
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    assert!(!checkpoint.exists(), "the resume clears the checkpoint");
+    let after = match std::fs::read_to_string(&path) {
+        Ok(after) => after,
+        Err(e) => panic!("cannot read the finished ledger: {e}"),
+    };
+    assert_eq!(
+        after, body,
+        "the ledger was complete: the resume must not rewrite it"
+    );
+
+    // The result is a ledger the rest of the tool can stand behind, not just a
+    // run that exited 0: the sidecar still describes these bytes.
+    let doctor = run_with(
+        &["--config", "recon.example.toml", "doctor"],
+        &[("RECON_LEDGER_PATH", &path_arg)],
+    );
+    let stdout = String::from_utf8_lossy(&doctor.stdout);
+    assert!(
+        stdout.contains("[ok  ] ledger.window"),
+        "the finished run must leave a window doctor proves, doctor said:\n{stdout}"
+    );
+
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&window).ok();
+    std::fs::remove_file(&donor_path).ok();
+    std::fs::remove_file(&donor_window).ok();
+}
+
+#[test]
 fn capture_refuses_two_range_sources_at_once() {
     let path = std::env::temp_dir().join("recon-cli-capture-conflict.jsonl");
     let path_arg = path.to_string_lossy().to_string();

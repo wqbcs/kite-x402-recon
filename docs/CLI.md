@@ -384,7 +384,9 @@ recon --config recon.toml capture --window-minutes 1440 --out captured-24h.jsonl
   and no `--resume` can continue (no checkpoint), so the whole range had to be captured again. In
   this order a kill leaves either a checkpoint a resume finishes from, or a window and a checkpoint
   the resume simply clears; and a window that cannot be written exits `73`, keeps the checkpoint and
-  says so, so the run can be finished once the path is writable.
+  says so, so the run can be finished once the path is writable. The second shape costs no chain
+  reads: the resume finds nothing left to read, rewrites the window, and clears the checkpoint, which
+  `recon doctor` then proves (`ledger.window` `ok`) instead of reporting a capture that stopped.
 - `--chunk-limit` also bounds memory: records per request are capped by the page, and the ledger is
   appended chunk by chunk, so a wide window no longer needs the whole result in RAM.
 - **One writer per ledger.** Before it touches the ledger, its checkpoint or its window, `capture`
