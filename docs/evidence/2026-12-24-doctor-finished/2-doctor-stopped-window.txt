@@ -1,0 +1,1 @@
+[fail] ledger.window the capture beside this ledger stopped before the end of its range: the file is a prefix of a window, not a window

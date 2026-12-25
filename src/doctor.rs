@@ -470,6 +470,16 @@ pub enum WindowProbe {
     /// any sidecar, and doctor must not answer `skip` here — an unclaimed file and
     /// a known-incomplete one are different questions.
     Stopped,
+    /// A capture read the range to the end and wrote the window, then stopped
+    /// before removing its checkpoint. Nothing is left to read — the only work
+    /// for a resume is the removal — but every reader still refuses `66` because
+    /// the checkpoint is there, so the operator needs to be told which of the two
+    /// states they are in.
+    Finished {
+        from_block: u64,
+        to_block: u64,
+        records: usize,
+    },
     /// A sidecar that is there and cannot be used at all; the reason is
     /// [`crate::capture::read_window`]'s own.
     Unreadable(String),
@@ -495,15 +505,21 @@ impl WindowProbe {
         let Some(path) = path else {
             return Self::NotAFile;
         };
-        // The checkpoint is checked first, and before the sidecar: a capture that
-        // stopped writes no window, so "no sidecar" would otherwise read as
-        // `Unclaimed` (a skip) beside a file every other reader refuses.
-        if crate::capture::checkpoint_path(path).exists() {
-            return Self::Stopped;
-        }
+        // The checkpoint is checked before the sidecar: a capture that stopped
+        // writes no window, so "no sidecar" would otherwise read as `Unclaimed`
+        // (a skip) beside a file every other reader refuses. A checkpoint beside a
+        // window that proves the file is the other state `capture` can be killed
+        // in — the range was read end to end and only the removal is missing — and
+        // `Finished` says so instead of asking for a re-capture. Any other window
+        // beside a checkpoint leaves the verdict at `Stopped`: whichever of the two
+        // files is wrong, `scan` and `serve` refuse the ledger until a resume has
+        // settled it, and the resume is where the specific defect surfaces.
+        let stopped = crate::capture::checkpoint_path(path).exists();
         let window = match crate::capture::read_window(path) {
             Ok(Some(window)) => window,
+            Ok(None) if stopped => return Self::Stopped,
             Ok(None) => return Self::Unclaimed,
+            Err(_) if stopped => return Self::Stopped,
             Err(reason) => return Self::Unreadable(reason),
         };
         if !window.describes(
@@ -511,24 +527,38 @@ impl WindowProbe {
             &config.chain.token_address,
             &config.reconcile.receiver,
         ) {
-            return Self::Foreign;
+            return if stopped {
+                Self::Stopped
+            } else {
+                Self::Foreign
+            };
         }
         let actual = match crate::capture::count_records(path) {
             Ok(actual) => actual,
             Err(reason) => return Self::Unreadable(reason),
         };
         if actual != window.records {
-            return Self::Records {
-                declared: window.records,
-                actual,
+            return if stopped {
+                Self::Stopped
+            } else {
+                Self::Records {
+                    declared: window.records,
+                    actual,
+                }
             };
         }
         match crate::capture::ledger_matches(path, &window) {
+            Ok(true) if stopped => Self::Finished {
+                from_block: window.from_block,
+                to_block: window.to_block,
+                records: window.records,
+            },
             Ok(true) => Self::Proven {
                 from_block: window.from_block,
                 to_block: window.to_block,
                 records: window.records,
             },
+            Ok(false) if stopped => Self::Stopped,
             Ok(false) => Self::Edited,
             Err(e) => Self::Unreadable(format!("cannot read {}: {e}", path.display())),
         }
@@ -623,6 +653,17 @@ fn window_check(probe: &WindowProbe) -> Check {
             "ledger.window",
             "the capture beside this ledger stopped before the end of its range: the file is a prefix of a window, not a window",
             "resume it with `recon capture --resume --out <ledger>`, or `recon capture` the window again: `scan` and `serve` refuse this file with exit 66",
+        ),
+        WindowProbe::Finished {
+            from_block,
+            to_block,
+            records,
+        } => Check::fail(
+            "ledger.window",
+            format!(
+                "the capture read {from_block}..={to_block} ({records} records) to the end and its window proves these bytes, but its checkpoint is still beside the ledger: every reader refuses it with exit 66 until the resume that only removes it runs"
+            ),
+            "run `recon capture --resume --out <ledger>`: nothing is left to read, it removes the checkpoint and the file is a window you can scan",
         ),
         WindowProbe::Unreadable(reason) => Check::fail(
             "ledger.window",
@@ -946,6 +987,14 @@ mod tests {
             ),
             (WindowProbe::Edited, Status::Fail),
             (WindowProbe::Stopped, Status::Fail),
+            (
+                WindowProbe::Finished {
+                    from_block: 900,
+                    to_block: 1000,
+                    records: 4,
+                },
+                Status::Fail,
+            ),
         ] {
             let check = window_check(&probe);
             assert_eq!(check.status, want, "{probe:?}");
@@ -965,6 +1014,26 @@ mod tests {
             .as_deref()
             .unwrap_or_default()
             .contains("--resume"));
+
+        // A finished capture whose checkpoint was left behind is a different
+        // question from a stopped one: the ledger is already complete and the
+        // resume reads nothing, so the fix must not ask for a re-capture.
+        let finished = window_check(&WindowProbe::Finished {
+            from_block: 900,
+            to_block: 1000,
+            records: 4,
+        });
+        assert_eq!(finished.status, Status::Fail);
+        assert!(
+            finished.detail.contains("900..=1000 (4 records)"),
+            "{}",
+            finished.detail
+        );
+        let fix = finished.fix.as_deref().unwrap_or_default();
+        assert!(
+            fix.contains("--resume") && fix.contains("nothing is left to read"),
+            "the fix must say the resume only removes the checkpoint: {fix}"
+        );
 
         // "Nobody claimed anything" is not a failure: a gateway ledger and a
         // pre-feature ledger are both unclaimed, and a skip never votes.

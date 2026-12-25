@@ -7,6 +7,16 @@ All notable changes to this project are documented here. Format follows
 
 ### Fixed
 
+- `recon doctor` tells a finished capture from a stopped one (`ledger.window`). Writing the window
+  before removing the checkpoint made a kill between the two steps leave a complete ledger with both
+  files beside it; doctor read any checkpoint as "the capture stopped before the end of its range" and
+  its fix sent the operator back to `--resume` to read blocks that had already been read. A window
+  that proves the file's bytes now yields its own verdict: the range, the record count, and a fix that
+  says the only work left is the removal (`nothing is left to read`). A checkpoint without a proving
+  window is still `Stopped` — whichever of the two files is wrong, `scan` and `serve` refuse the ledger
+  with exit `66` until a resume settles it, and the resume is where the specific defect surfaces. Raw
+  output: [`docs/evidence/2026-12-24-doctor-finished/`](docs/evidence/2026-12-24-doctor-finished/).
+
 - `capture` writes the window before it removes the checkpoint. The checkpoint is the only record that
   the range was read to the end; the window is the evidence a reader trusts, and `scan`/`serve`/
   `doctor` believe it. The removal used to come first, so a kill between the two steps left a complete

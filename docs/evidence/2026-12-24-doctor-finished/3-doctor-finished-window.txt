@@ -1,0 +1,1 @@
+[fail] ledger.window the capture read 0..=1000 (4 records) to the end and its window proves these bytes, but its checkpoint is still beside the ledger: every reader refuses it with exit 66 until the resume that only removes it runs

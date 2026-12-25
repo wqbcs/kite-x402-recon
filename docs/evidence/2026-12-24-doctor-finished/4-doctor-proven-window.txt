@@ -1,0 +1,1 @@
+[ok  ] ledger.window the ledger proves 0..=1000 (4 records); `scan` holds it to that window

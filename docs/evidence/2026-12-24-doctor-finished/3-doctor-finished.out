@@ -1,0 +1,18 @@
+2026-12-25T01:10:40.052672Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+recon doctor: mode=mock chain_id=2368 checks=12
+[ok  ] config     chain 2368 (mock) · ledger C:\Users\gwc\AppData\Local\Temp\recon-doctor-finished-c1fddddbfc9d480299173e10d59dac9e\ledger.jsonl · receiver 0x2222222222222222222222222222222222222222 · window 60m
+[skip] chain.id   mock fixture; nothing to compare with chain.chain_id 2368
+[ok  ] chain.tip  block 1000 in 0 ms
+[skip] window.coverage watch is off: a poll-driven service reconciles when asked, so no two runs have to tile
+[ok  ] token      0x3333333333333333333333333333333333333333 reports 6 decimals, matching config
+[ok  ] token.symbol token reports symbol USDT
+[ok  ] ledger     file:C:\Users\gwc\AppData\Local\Temp\recon-doctor-finished-c1fddddbfc9d480299173e10d59dac9e\ledger.jsonl holds 4 records
+[fail] ledger.window the capture read 0..=1000 (4 records) to the end and its window proves these bytes, but its checkpoint is still beside the ledger: every reader refuses it with exit 66 until the resume that only removes it runs
+2026-12-25T01:10:40.079417Z  INFO recon: doctor finished ok=9 warn=0 fail=1 skip=2 exit_code=2
+       fix: run `recon capture --resume --out <ledger>`: nothing is left to read, it removes the checkpoint and the file is a window you can scan
+[ok  ] ledger.lock no capture holds C:\Users\gwc\AppData\Local\Temp\recon-doctor-finished-c1fddddbfc9d480299173e10d59dac9e\ledger.jsonl.lock: this ledger is free to write
+[ok  ] server.bind 127.0.0.1:8081 is free to bind
+[ok  ] auth       no token in $RECON_API_TOKEN; loopback bind, unauthenticated by design
+[ok  ] alerts     push alerts disabled; flips are visible on /api/v1/changes?since=
+summary: 9 ok, 0 warn, 1 fail, 2 skip (exit 2)
+

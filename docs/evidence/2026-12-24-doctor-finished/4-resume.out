@@ -1,0 +1,4 @@
+2026-12-25T01:10:40.112199Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-25T01:10:40.114432Z  WARN recon: the checkpoint says every block was read; nothing to resume blocks="0..1000"
+2026-12-25T01:10:40.116394Z  INFO recon: ledger captured records=4 queries=0 splits=0 path=C:\Users\gwc\AppData\Local\Temp\recon-doctor-finished-c1fddddbfc9d480299173e10d59dac9e\ledger.jsonl from_block=0 to_block=1000 start_block=1001 receiver=0x2222222222222222222222222222222222222222
+mode=mock chain_id=2368 blocks=0..1000 receiver=0x2222222222222222222222222222222222222222 records=4 out=C:\Users\gwc\AppData\Local\Temp\recon-doctor-finished-c1fddddbfc9d480299173e10d59dac9e\ledger.jsonl

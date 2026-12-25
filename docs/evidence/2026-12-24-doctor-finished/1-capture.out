@@ -1,0 +1,3 @@
+2026-12-25T01:10:39.798656Z  INFO recon: configuration loaded mode="mock" chain_id=2368 ledger=file
+2026-12-25T01:10:39.811443Z ERROR recon: cannot write C:\Users\gwc\AppData\Local\Temp\recon-doctor-finished-c1fddddbfc9d480299173e10d59dac9e\ledger.jsonl.window.json: io: 拒绝访问。 (os error 5)
+2026-12-25T01:10:39.811910Z  WARN recon: the checkpoint is kept; `capture --resume` writes the window once that path is writable path=C:\Users\gwc\AppData\Local\Temp\recon-doctor-finished-c1fddddbfc9d480299173e10d59dac9e\ledger.jsonl.checkpoint.json

@@ -1097,6 +1097,26 @@ fn a_resume_finishes_a_run_killed_between_the_window_and_the_checkpoint() {
     }
     assert!(checkpoint.exists(), "the killed run keeps its checkpoint");
 
+    // Before the resume: every reader refuses the ledger while the checkpoint is
+    // there, but doctor must say this capture finished its range and only owes a
+    // removal — not that it stopped somewhere in the middle.
+    let before = run_with(
+        &["--config", "recon.example.toml", "doctor"],
+        &[("RECON_LEDGER_PATH", &path_arg)],
+    );
+    assert_eq!(
+        before.status.code(),
+        Some(2),
+        "a checkpoint beside the ledger is a failure, doctor said:\n{}",
+        String::from_utf8_lossy(&before.stdout)
+    );
+    let before_out = String::from_utf8_lossy(&before.stdout);
+    assert!(
+        before_out.contains("[fail] ledger.window")
+            && before_out.contains("nothing is left to read"),
+        "doctor must report a finished capture whose checkpoint remains, not a stopped one:\n{before_out}"
+    );
+
     let resumed = run(&[
         "--config",
         "recon.example.toml",
