@@ -138,7 +138,7 @@ Evidence supplied for registration review:
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
 | Format | `cargo fmt --all --check` | clean |
 | Docs | `cargo doc --no-deps` | no warnings |
-| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `0ed394a` (covers the 12-22 `b1806c0` row, the 12-23 `e05619f` row and the 12-23 `402623f` row, 253 tests); `cdb3293` (doctor's finished-capture arm, 253 tests) is pushed with this row and its run is reported in the next entry |
+| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `7fd674b` (run 51699675442: ubuntu-latest, windows-latest and rustdoc all pass; covers the 12-22 `b1806c0` row, the 12-23 `e05619f` row, the 12-23 `402623f` row and the 12-24 `cdb3293` row, 253 tests) |
 
 ## 5. Runnable demonstration
 
