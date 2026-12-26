@@ -1042,9 +1042,7 @@ fn a_resume_finishes_a_run_killed_between_the_window_and_the_checkpoint() {
     let checkpoint = std::env::temp_dir().join("recon-cli-capture-race.jsonl.checkpoint.json");
     let window = std::env::temp_dir().join("recon-cli-capture-race.jsonl.window.json");
     let window_tmp = std::env::temp_dir().join("recon-cli-capture-race.jsonl.window.json.tmp");
-    let donor_path = std::env::temp_dir().join("recon-cli-capture-race-donor.jsonl");
-    let donor_window = std::env::temp_dir().join("recon-cli-capture-race-donor.jsonl.window.json");
-    for stale in [&path, &checkpoint, &window, &donor_path, &donor_window] {
+    for stale in [&path, &checkpoint, &window] {
         if stale.is_dir() {
             let _ = std::fs::remove_dir_all(stale);
         } else {
@@ -1074,27 +1072,42 @@ fn a_resume_finishes_a_run_killed_between_the_window_and_the_checkpoint() {
         Err(e) => panic!("the range was read before the window write failed: {e}"),
     };
 
-    // The same range captured without the block: its sidecar describes the same
-    // bytes, so it is the window the killed run would have left behind.
-    let donor_arg = donor_path.to_string_lossy().to_string();
-    let donor = run(&[
-        "--config",
-        "recon.example.toml",
-        "capture",
-        "--out",
-        &donor_arg,
-    ]);
-    assert!(
-        donor.status.success(),
-        "the donor capture failed: {}",
-        String::from_utf8_lossy(&donor.stderr)
-    );
-    if let Err(e) = std::fs::copy(&donor_window, &window) {
-        panic!("cannot stage the window the killed run left behind: {e}");
-    }
+    // A second capture is not the same file: `observed_at` is stamped as each
+    // chunk is written, so two runs a second apart differ on every record and a
+    // donor's window describes bytes this ledger never held (the pair then reads
+    // as `Stopped`, which is honest about the bytes and useless as a fixture).
+    // Stage the pair from this ledger's own bytes instead: set the checkpoint
+    // aside, let a resume write the window that proves exactly these bytes and
+    // clear it, then put the checkpoint back. That is the state a kill between
+    // the two closing steps leaves, and nothing in it was invented.
     if let Err(e) = std::fs::remove_dir(&window_tmp) {
         panic!("cannot free the sidecar staging path: {e}");
     }
+    let saved = std::env::temp_dir().join("recon-cli-capture-race.checkpoint.saved.json");
+    if let Err(e) = std::fs::copy(&checkpoint, &saved) {
+        panic!("cannot set the checkpoint aside: {e}");
+    }
+    let windowed = run(&[
+        "--config",
+        "recon.example.toml",
+        "capture",
+        "--resume",
+        "--out",
+        &path_arg,
+    ]);
+    assert!(
+        windowed.status.success(),
+        "a resume with nothing left to read must write the window, stderr: {}",
+        String::from_utf8_lossy(&windowed.stderr)
+    );
+    assert!(
+        window.exists(),
+        "the resume writes the window for these bytes"
+    );
+    if let Err(e) = std::fs::copy(&saved, &checkpoint) {
+        panic!("cannot put the checkpoint back: {e}");
+    }
+    std::fs::remove_file(&saved).ok();
     assert!(checkpoint.exists(), "the killed run keeps its checkpoint");
 
     // Before the resume: every reader refuses the ledger while the checkpoint is
@@ -1155,8 +1168,6 @@ fn a_resume_finishes_a_run_killed_between_the_window_and_the_checkpoint() {
 
     std::fs::remove_file(&path).ok();
     std::fs::remove_file(&window).ok();
-    std::fs::remove_file(&donor_path).ok();
-    std::fs::remove_file(&donor_window).ok();
 }
 
 #[test]

@@ -18,6 +18,15 @@ All notable changes to this project are documented here. Format follows
   [`docs/evidence/2026-12-25-diff/`](docs/evidence/2026-12-25-diff/README.md).
 
 ### Fixed
+- The gate no longer depends on which second it runs in.
+  `a_resume_finishes_a_run_killed_between_the_window_and_the_checkpoint` staged its "the window
+  proves these bytes" state by capturing the same range a second time and copying that run's sidecar
+  over: `observed_at` is stamped as each chunk is written, so two captures of one range differ on
+  every record whenever they land in different seconds, and the pair then reads as `Stopped` — a
+  true statement about two different files, and a false failure for the case. It failed in two
+  separate full-suite runs before the cause was found. The state is now staged from the ledger's own
+  bytes: the checkpoint is set aside, a `--resume` writes the window for exactly those bytes, and the
+  checkpoint is put back, which is the pair a kill between the two closing steps leaves.
 - `recon doctor` tells a finished capture from a stopped one (`ledger.window`). Writing the window
   before removing the checkpoint made a kill between the two steps leave a complete ledger with both
   files beside it; doctor read any checkpoint as "the capture stopped before the end of its range" and
