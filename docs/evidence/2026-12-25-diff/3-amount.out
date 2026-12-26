@@ -1,0 +1,6 @@
+window  700..1000 -> 700..1000
+run     2026-12-26T01:43:14Z (mock) -> 2026-12-26T01:43:14Z (mock)
+changed  0x1111111111111111111111111111111111111111111111111111111111111111  amount_atomic: 10000 -> 10001
+drift  0 appeared, 0 disappeared, 1 changed, 6 unchanged
+2026-12-26T01:43:15.695969Z  INFO recon: diff finished appeared=0 disappeared=0 changed=1 unchanged=6 exit_code=1
+

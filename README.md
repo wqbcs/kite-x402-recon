@@ -37,6 +37,7 @@ re-submitting settlements, no writing to a chain.
 | `recon capture` | Rebuild a ledger file from the token transfers a block range contains (recovery path). |
 | `recon audit` | Capture a block range and judge that ledger against exactly those blocks, in one command (`--ledger` is written and then read): the report cannot name a different window than the one that was captured. Stdout carries one format only — `--format text` opens with the capture line, `json`/`markdown`/`csv` print the report alone, so `--format csv > ledger.csv` starts with the header and `--format json \| jq` parses. `--from-gap <report>` takes the range from a `serve --watch` report's `coverage`, so the hole it named gets closed without a number being retyped. |
 | `recon verify` | Recompute a report's fingerprint from the file alone and compare it with the one it carries: `0` unchanged, `1` edited, `66` no usable digest. Reads no config and no chain. |
+| `recon diff` | Name what moved between two saved reports: records that appeared, disappeared, or whose outcome, amount or parties changed. `confirmations` and `reason` are not drift. `0` no drift, `1` drift, `66` the pair cannot be compared. Reads no config and no chain. |
 | `recon serve` | Expose the same report over a small read-only HTTP API (`/healthz`, `/api/v1/reconcile`). Refuses the ledger states `scan` refuses — unfinished capture, edited bytes, foreign or short window — with the same `66`, before binding a port. |
 
 Per record outcome:

@@ -166,6 +166,25 @@ enum Command {
         #[arg(long)]
         at_block: Option<u64>,
     },
+    /// Name what moved between two saved reports.
+    ///
+    /// Reads the two documents and nothing else. A record is matched on its
+    /// transaction hash (or its ledger id when it has none), and drift means a
+    /// settlement fact changed or a record exists on one side only — not that
+    /// `confirmations` grew, which happens on every re-run. Exit 0 = no drift,
+    /// 1 = drift, 66 = the pair cannot be compared (different chains, one hash
+    /// claimed twice, a document without records).
+    Diff {
+        /// The earlier report, e.g. yesterday's `scan --format json`.
+        #[arg(long)]
+        before: PathBuf,
+        /// The later report.
+        #[arg(long)]
+        after: PathBuf,
+        /// Emit one JSON object instead of lines of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Serve the read-only HTTP API.
     Serve {
         /// Override server.bind from the config file.
@@ -278,6 +297,16 @@ async fn run(cli: Cli) -> ExitCode {
     // unverifiable on this one for reasons that have nothing to do with it.
     if let Command::Verify { report, json } = &cli.command {
         return verify_report(report, *json);
+    }
+    // `diff` is the same shape of work: two documents in, one answer out. A
+    // saved report from another machine must compare here without its config.
+    if let Command::Diff {
+        before,
+        after,
+        json,
+    } = &cli.command
+    {
+        return diff_files(before, after, *json);
     }
     let path = cli.config.or_else(default_config_path);
     let config = match Config::load(path.as_deref()) {
@@ -393,6 +422,11 @@ async fn run(cli: Cli) -> ExitCode {
         // Kept as a real call so the arm still means what it says if that
         // early return ever moves.
         Command::Verify { report, json } => verify_report(&report, json),
+        Command::Diff {
+            before,
+            after,
+            json,
+        } => diff_files(&before, &after, json),
     }
 }
 
@@ -2122,6 +2156,63 @@ fn verify_report(path: &std::path::Path, json: bool) -> ExitCode {
             ExitCode::from(74)
         }
     }
+}
+
+/// Name what moved between two saved reports.
+///
+/// The codes match the reading: `0` nothing moved, `1` something did, `66` the
+/// pair cannot be compared (a different chain, one hash claimed twice, a
+/// document without records) — "cannot answer" must never read as "no drift",
+/// because a drift gate that passes on unreadable input is worse than none.
+fn diff_files(before: &std::path::Path, after: &std::path::Path, json: bool) -> ExitCode {
+    let mut documents = Vec::new();
+    for path in [before, after] {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                tracing::error!("cannot read {}: {e}", path.display());
+                return ExitCode::from(74);
+            }
+        };
+        match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(document) => documents.push(document),
+            Err(e) => {
+                tracing::error!("{} is not a JSON document: {e}", path.display());
+                return ExitCode::from(66);
+            }
+        }
+    }
+    let diff = match kite_x402_recon::diff::diff_reports(&documents[0], &documents[1]) {
+        Ok(diff) => diff,
+        Err(e) => {
+            tracing::error!("{e}");
+            return ExitCode::from(66);
+        }
+    };
+    let rendered = if json {
+        kite_x402_recon::diff::to_json(
+            &diff,
+            &before.display().to_string(),
+            &after.display().to_string(),
+        )
+        .to_string()
+    } else {
+        kite_x402_recon::diff::to_text(&diff)
+    };
+    let code = diff.exit_code();
+    if let Err(e) = write_stdout(&format!("{rendered}\n")) {
+        tracing::error!("cannot write to stdout: {e}");
+        return ExitCode::from(74);
+    }
+    tracing::info!(
+        appeared = diff.appeared.len(),
+        disappeared = diff.disappeared.len(),
+        changed = diff.changed.len(),
+        unchanged = diff.unchanged,
+        exit_code = code,
+        "diff finished"
+    );
+    ExitCode::from(code)
 }
 
 #[cfg(test)]

@@ -1,0 +1,5 @@
+window  700..1000 -> 700..1000
+run     2026-12-26T01:43:14Z (mock) -> 2026-12-26T01:43:14Z (mock)
+no drift  7 record(s) unchanged
+2026-12-26T01:43:15.355704Z  INFO recon: diff finished appeared=0 disappeared=0 changed=0 unchanged=7 exit_code=0
+

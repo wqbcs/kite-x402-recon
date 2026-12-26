@@ -5,8 +5,19 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
-### Fixed
+### Added
 
+- `recon diff --before <report> --after <report>`: what moved between two saved reports, offline.
+  A record is matched on its `tx_hash` (or its ledger `id` when it has none); drift is a settlement
+  fact that changed (`outcome`, `amount_atomic`, `pay_to`, `payer`, `tx_hash`) or a record on only one
+  side. `confirmations` and `reason` move with the tip on every re-run, so they are not drift — counting
+  them would report every daily comparison as a change and bury the one that matters. Exit `0` no
+  drift, `1` drift, `66` the pair cannot be compared (different `chain_id`, one hash claimed twice, a
+  keyless record, a document without `records`), `74` unreadable file. `--json` prints the same facts
+  as one object. Reads the two files only: no config, no chain, no ledger. Evidence:
+  [`docs/evidence/2026-12-25-diff/`](docs/evidence/2026-12-25-diff/README.md).
+
+### Fixed
 - `recon doctor` tells a finished capture from a stopped one (`ledger.window`). Writing the window
   before removing the checkpoint made a kill between the two steps leave a complete ledger with both
   files beside it; doctor read any checkpoint as "the capture stopped before the end of its range" and

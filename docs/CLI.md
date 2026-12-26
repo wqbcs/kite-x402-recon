@@ -535,6 +535,47 @@ change after it was written; it says nothing about whether the chain agreed with
 for that — and expect a different fingerprint, because the searched window, the tip and the run id
 are part of the document.
 
+## `recon diff`
+
+```bash
+recon diff --before yesterday.json --after today.json          # what moved between two audits
+recon diff --before yesterday.json --after today.json --json   # one object, for a cron job
+```
+
+Answers the question that follows `verify`: "has anything changed since?". It reads the two
+documents and nothing else — no `recon.toml`, no RPC, no ledger — so a pair of reports can be
+compared wherever they landed, including on a laptop with no network.
+
+A record is matched across the pair on its `tx_hash`, or on its `id` when it has no hash (a
+hash-less ledger record is still a claim about money). Drift is a **settlement fact** that moved,
+or a record that exists on only one side:
+
+| Drift | Meaning |
+| --- | --- |
+| `appeared` | The later report has a record the earlier one did not — a new payment, or a hash-less record that was recovered on chain (which also shows the old `id` key as `disappeared`). |
+| `disappeared` | The earlier report had it and the later one does not. |
+| `changed` | Both reports have it and `outcome`, `amount_atomic`, `pay_to`, `payer` or `tx_hash` differ. |
+
+`confirmations` and `reason` are deliberately **not** compared: they move with the tip on every
+re-run, so counting them would report every daily comparison as drift and bury the one change that
+matters. The window and `generated_at` of both reports are printed with the answer, because a wider
+range in the later report explains an appearance without anything having gone wrong.
+
+| Output | Exit | Meaning |
+| --- | --- | --- |
+| `window …`, `run …`, then `no drift  N record(s) unchanged` | 0 | Nothing moved. |
+| the same header, one line per drift, then `drift  A appeared, D disappeared, C changed, N unchanged` | 1 | Something moved; the lines name it. |
+| an error naming why | 66 | The pair cannot be compared: different `chain_id`, one hash claimed twice in one report, a record with neither `tx_hash` nor `id`, or a document without `records`. |
+| `cannot read …` | 74 | A file is missing or unreadable. |
+
+`--json` prints one object with `before`, `after`, `generated_at`, `mode`, `chain_id`, `window`
+(both ranges), `appeared`, `disappeared`, `changed` (with `fields: [{field, before, after}]`),
+`unchanged` and `drift`.
+
+`66` never collapses into `0`: a drift gate that passes on an incomparable pair is worse than no
+gate. What it does not do: it does not re-audit. An unchanged pair means the two documents agree,
+not that either was right — that is what `scan` and `verify` are for.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -542,12 +583,12 @@ are part of the document.
 | 0 | Clean: no class selected through `--fail-on` is present (pending is allowed unless asked for). |
 | 1 | At least one selected finding class is present: `differences` (`mismatched`/`failed`), `orphans` or `unknown`; for `doctor`, warnings only (advisory, nothing failed). |
 | 2 | `pending` is selected (`--strict` or `--fail-on pending`) and at least one record is still pending; for `inspect`, one of the asked records is `pending` or `unknown`; for `doctor`, at least one check failed. |
-| 66 | `inspect`: the ledger does not carry one of the asked transactions (no input); `capture`: one block alone filled the query page, so the range cannot be proven complete; `scan`: the ledger's window does not cover the requested blocks, the ledger is no longer the file that window was written for, or the sidecar/ledger pair cannot be trusted, so nothing may be judged; `serve`: the same four states, refused before the port is bound, because serving them would publish a report no audit may print; `verify`: the file carries no usable fingerprint, so nothing can be proven about it. |
+| 66 | `inspect`: the ledger does not carry one of the asked transactions (no input); `capture`: one block alone filled the query page, so the range cannot be proven complete; `scan`: the ledger's window does not cover the requested blocks, the ledger is no longer the file that window was written for, or the sidecar/ledger pair cannot be trusted, so nothing may be judged; `serve`: the same four states, refused before the port is bound, because serving them would publish a report no audit may print; `verify`: the file carries no usable fingerprint, so nothing can be proven about it; `diff`: the pair cannot be compared (different chains, one hash claimed twice, a record with neither `tx_hash` nor `id`, or a document without `records`). |
 | 69 | Chain/RPC failure. |
 | 70 | Internal failure (serialisation, server crash). |
 | 71 | Cannot bind the API address. |
 | 73 | Cannot write `--out`. |
-| 74 | Cannot read the `--report` file, or cannot write to stdout. |
+| 74 | Cannot read the `--report`/`--before`/`--after` file, or cannot write to stdout. |
 | 78 | Configuration invalid or unreadable. |
 
 The default gate is `differences`, which is the documented `0/1/2` contract: a run that only has

@@ -1,0 +1,3 @@
+{"after":"C:\\Users\\gwc\\AppData\\Local\\Temp\\recon-diff-3547c4f8e40f47dab99dd00ca40c60d6\\amount.json","appeared":[],"before":"C:\\Users\\gwc\\AppData\\Local\\Temp\\recon-diff-3547c4f8e40f47dab99dd00ca40c60d6\\before.json","chain_id":2368,"changed":[{"fields":[{"after":"10001","before":"10000","field":"amount_atomic"}],"key":"0x1111111111111111111111111111111111111111111111111111111111111111"}],"disappeared":[],"drift":1,"generated_at":["2026-12-26T01:43:14Z","2026-12-26T01:43:14Z"],"mode":["mock","mock"],"unchanged":6,"window":[{"from_block":700,"to_block":1000},{"from_block":700,"to_block":1000}]}
+2026-12-26T01:43:16.111137Z  INFO recon: diff finished appeared=0 disappeared=0 changed=1 unchanged=6 exit_code=1
+
