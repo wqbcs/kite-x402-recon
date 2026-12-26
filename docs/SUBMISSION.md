@@ -140,7 +140,7 @@ Evidence supplied for registration review:
 | Lints | `cargo clippy --all-targets -- -D warnings` | clean |
 | Format | `cargo fmt --all --check` | clean |
 | Docs | `cargo doc --no-deps` | no warnings |
-| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `7fd674b` (run 51699675442: ubuntu-latest, windows-latest and rustdoc all pass; covers the 12-22 `b1806c0` row, the 12-23 `e05619f` row, the 12-23 `402623f` row and the 12-24 `cdb3293` row, 253 tests) |
+| CI | GitHub Actions `CI` (ubuntu-latest + windows-latest + rustdoc) | green on `5b17ee1` (run 51879839199: `fmt + clippy + test (ubuntu-latest)`, `fmt + clippy + test (windows-latest)` and `rustdoc` all pass; covers the 12-24 `cdb3293` row, the 12-25 `2ea43cf` row and the 12-25 `a1e9fbf` row, 270 tests) |
 
 ## 5. Runnable demonstration
 
