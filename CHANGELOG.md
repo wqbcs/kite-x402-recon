@@ -8,7 +8,7 @@ All notable changes to this project are documented here. Format follows
 ### Added
 
 - `recon diff --before <report> --after <report>`: what moved between two saved reports, offline.
-  A record is matched on its `tx_hash` (or its ledger `id` when it has none); drift is a settlement
+  A record is matched on its ledger `id` (or its `tx_hash` when it has none); drift is a settlement
   fact that changed (`outcome`, `amount_atomic`, `pay_to`, `payer`, `tx_hash`) or a record on only one
   side. `confirmations` and `reason` move with the tip on every re-run, so they are not drift — counting
   them would report every daily comparison as a change and bury the one that matters. Exit `0` no
@@ -16,6 +16,15 @@ All notable changes to this project are documented here. Format follows
   keyless record, a document without `records`), `74` unreadable file. `--json` prints the same facts
   as one object. Reads the two files only: no config, no chain, no ledger. Evidence:
   [`docs/evidence/2026-12-25-diff/`](docs/evidence/2026-12-25-diff/README.md).
+
+### Changed
+
+- `recon diff` matches records on the ledger `id` first and the `tx_hash` second. Keying on the
+  hash first reported a payment that settled between the two reports as an appearance *and* a
+  disappearance, when one record had simply gained its hash; the pair now reads
+  `changed  <id>  outcome: pending -> matched` plus `tx_hash: - -> 0x…`. A record without an id
+  still matches on its hash, and two records claiming one transaction are still refused with `66`.
+  Evidence: [`docs/evidence/2026-12-27-diff-id-key/`](docs/evidence/2026-12-27-diff-id-key/README.md).
 
 ### Fixed
 - The gate no longer depends on which second it runs in.

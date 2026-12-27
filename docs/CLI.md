@@ -546,15 +546,19 @@ Answers the question that follows `verify`: "has anything changed since?". It re
 documents and nothing else — no `recon.toml`, no RPC, no ledger — so a pair of reports can be
 compared wherever they landed, including on a laptop with no network.
 
-A record is matched across the pair on its `tx_hash`, or on its `id` when it has no hash (a
-hash-less ledger record is still a claim about money). Drift is a **settlement fact** that moved,
-or a record that exists on only one side:
+A record is matched across the pair on its `id`, or on its `tx_hash` when it has no id (a hash-less
+ledger record is still a claim about money). The id leads because it is the identity that survives
+settlement: keying on the hash first turns the payment that settled between the two reports — a
+`pending` record that gained its `tx_hash` — into an appearance *and* a disappearance, when one
+record simply changed. The record's own key stays unique either way, so a report that claims one
+transaction twice is still refused. Drift is a **settlement fact** that moved, or a record that
+exists on only one side:
 
 | Drift | Meaning |
 | --- | --- |
-| `appeared` | The later report has a record the earlier one did not — a new payment, or a hash-less record that was recovered on chain (which also shows the old `id` key as `disappeared`). |
+| `appeared` | The later report has a record the earlier one did not — a new payment. |
 | `disappeared` | The earlier report had it and the later one does not. |
-| `changed` | Both reports have it and `outcome`, `amount_atomic`, `pay_to`, `payer` or `tx_hash` differ. |
+| `changed` | Both reports have it and `outcome`, `amount_atomic`, `pay_to`, `payer` or `tx_hash` differ. A payment that settled reads here: `outcome: pending -> matched` and `tx_hash: - -> 0x…`. |
 
 `confirmations` and `reason` are deliberately **not** compared: they move with the tip on every
 re-run, so counting them would report every daily comparison as drift and bury the one change that

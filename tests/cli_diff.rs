@@ -194,11 +194,30 @@ fn a_changed_amount_is_drift_named_by_field() {
     );
     let before = write(&dir, "before.json", &report);
     let after = write(&dir, "after.json", &edited);
+    // The record is named by its ledger id, which is the identity the pair
+    // shares; read it back from the report the tool wrote.
+    let parsed: serde_json::Value = match serde_json::from_str(&report) {
+        Ok(value) => value,
+        Err(e) => panic!("scan --format json is not one JSON document: {e}"),
+    };
+    let id = parsed["records"]
+        .as_array()
+        .and_then(|records| {
+            records
+                .iter()
+                .find(|record| record["amount_atomic"] == serde_json::json!("10000"))
+        })
+        .and_then(|record| record["id"].as_str())
+        .map(str::to_string);
+    let id = match id {
+        Some(id) => id,
+        None => panic!("the fixture report should name the 10000-atomic record"),
+    };
     let output = diff(&before, &after, false);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let text = stdout(&output);
     assert!(
-        text.contains("changed  0x1111111111111111111111111111111111111111111111111111111111111111  amount_atomic: 10000 -> 10001"),
+        text.contains(&format!("changed  {id}  amount_atomic: 10000 -> 10001")),
         "{text}"
     );
     assert!(
@@ -234,7 +253,7 @@ fn json_output_carries_the_same_facts() {
     };
     assert_eq!(value["drift"], serde_json::json!(1));
     assert_eq!(value["chain_id"], serde_json::json!(2368));
-    assert_eq!(value["changed"][0]["key"], serde_json::json!("0xaa"));
+    assert_eq!(value["changed"][0]["key"], serde_json::json!("inv-1"));
     assert_eq!(
         value["changed"][0]["fields"][0],
         serde_json::json!({"field": "outcome", "before": "pending", "after": "matched"})

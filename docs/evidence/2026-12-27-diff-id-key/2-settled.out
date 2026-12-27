@@ -1,0 +1,7 @@
+window  700..1000 -> 700..1000
+run     2026-12-27T15:20:36Z (mock) -> 2026-12-27T15:20:36Z (mock)
+changed  inv_ok  outcome: pending -> matched
+changed  inv_ok  tx_hash: - -> 0x1111111111111111111111111111111111111111111111111111111111111111
+drift  0 appeared, 0 disappeared, 1 changed, 6 unchanged
+2026-12-27T15:20:36.769826Z  INFO recon: diff finished appeared=0 disappeared=0 changed=1 unchanged=6 exit_code=1
+

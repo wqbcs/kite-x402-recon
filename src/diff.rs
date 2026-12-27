@@ -302,19 +302,33 @@ fn records<'a>(document: &'a Value, which: &'static str) -> Result<&'a Vec<Value
         .ok_or(DiffError::NotAReport(which))
 }
 
-/// The key a record is matched on across the pair: the transaction hash when
-/// there is one, otherwise the ledger id. A hash-less record is still a claim
-/// about money, so it is compared rather than dropped.
+/// The key a record is matched on across the pair: the ledger id when there is
+/// one, otherwise the transaction hash. The id leads because it is the identity
+/// that survives settlement. Keying on the hash first would report a payment
+/// that settled between the two reports as an appearance *and* a disappearance,
+/// when what happened is that one record gained its hash.
+///
+/// The hash stays unique on its own: two records claiming the same transaction
+/// are unanswerable however the pair is keyed, so that still refuses the pair.
 fn index<'a>(
     records: &'a [Value],
     which: &'static str,
 ) -> Result<std::collections::BTreeMap<String, &'a Value>, DiffError> {
     let mut map = std::collections::BTreeMap::new();
+    let mut hashes = std::collections::BTreeSet::new();
     for record in records {
         if !record.is_object() {
             return Err(DiffError::NotAReport(which));
         }
-        let key = ["tx_hash", "id"]
+        if let Some(hash) = record.get("tx_hash").and_then(Value::as_str) {
+            if !hashes.insert(hash) {
+                return Err(DiffError::DuplicateKey {
+                    report: which,
+                    key: hash.to_string(),
+                });
+            }
+        }
+        let key = ["id", "tx_hash"]
             .iter()
             .find_map(|field| record.get(*field).and_then(Value::as_str))
             .ok_or(DiffError::KeylessRecord(which))?;
@@ -399,7 +413,9 @@ mod tests {
         assert_eq!(diff.appeared.len(), 0);
         assert_eq!(diff.disappeared.len(), 0);
         assert_eq!(diff.changed.len(), 1);
-        assert_eq!(diff.changed[0].key, "0xaa");
+        // The id, not the hash: it is what the two reports share, and what a
+        // reader saved the pair under.
+        assert_eq!(diff.changed[0].key, "inv-1");
         assert_eq!(
             diff.changed[0].fields,
             vec![FieldChange {
@@ -409,11 +425,7 @@ mod tests {
             }]
         );
         assert_eq!(diff.exit_code(), 1);
-        let text = to_text(&diff);
-        assert!(
-            text.contains("changed  0xaa  outcome: pending -> matched"),
-            "{text}"
-        );
+        assert!(to_text(&diff).contains("changed  inv-1  outcome: pending -> matched"));
     }
 
     #[test]
@@ -442,13 +454,32 @@ mod tests {
         let after = report(json!([recovered]));
         let diff =
             diff_reports(&before, &after).unwrap_or_else(|e| panic!("these reports compare: {e}"));
-        // Keyed on the hash once there is one: this is an appearance of the
-        // hash *and* a disappearance of the hash-less claim, which is exactly
-        // what happened on chain.
-        assert_eq!(diff.appeared.len(), 1);
-        assert_eq!(diff.appeared[0].key, "0xaa");
-        assert_eq!(diff.disappeared.len(), 1);
-        assert_eq!(diff.disappeared[0].key, "inv-1");
+        // One record whose hash arrived, not a record that appeared beside one
+        // that disappeared: the id is the identity the pair shares.
+        assert!(diff.appeared.is_empty());
+        assert!(diff.disappeared.is_empty());
+        assert_eq!(diff.changed.len(), 1);
+        assert_eq!(diff.changed[0].key, "inv-1");
+        let fields = diff.changed[0]
+            .fields
+            .iter()
+            .map(|field| field.field)
+            .collect::<Vec<_>>();
+        assert_eq!(fields, vec!["outcome", "tx_hash"]);
+        let hash = &diff.changed[0].fields[1];
+        assert_eq!(hash.before, None);
+        assert_eq!(hash.after.as_deref(), Some("0xaa"));
+    }
+
+    #[test]
+    fn a_hash_that_moves_to_another_transaction_is_a_change() {
+        let before = report(json!([record("0xaa", "matched", "1000")]));
+        let after = report(json!([record("0xbb", "matched", "1000")]));
+        let diff =
+            diff_reports(&before, &after).unwrap_or_else(|e| panic!("these reports compare: {e}"));
+        assert_eq!(diff.drift(), 1);
+        assert_eq!(diff.changed[0].key, "inv-1");
+        assert_eq!(diff.changed[0].fields[0].field, "tx_hash");
     }
 
     #[test]
@@ -479,15 +510,28 @@ mod tests {
 
     #[test]
     fn a_report_that_claims_one_hash_twice_has_no_answer() {
-        let before = report(json!([
-            record("0xaa", "matched", "1000"),
-            record("0xaa", "pending", "1000"),
-        ]));
+        let mut other = record("0xaa", "pending", "1000");
+        other["id"] = json!("inv-2");
+        let before = report(json!([record("0xaa", "matched", "1000"), other]));
         assert_eq!(
             diff_reports(&before, &before),
             Err(DiffError::DuplicateKey {
                 report: "before",
                 key: "0xaa".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn a_report_that_claims_one_id_twice_has_no_answer() {
+        let mut settled = record("0xaa", "matched", "1000");
+        settled["tx_hash"] = Value::Null;
+        let before = report(json!([record("0xbb", "pending", "1000"), settled]));
+        assert_eq!(
+            diff_reports(&before, &before),
+            Err(DiffError::DuplicateKey {
+                report: "before",
+                key: "inv-1".to_string()
             })
         );
     }
@@ -520,7 +564,7 @@ mod tests {
         );
         assert_eq!(value["chain_id"], json!(2368));
         assert_eq!(value["drift"], json!(1));
-        assert_eq!(value["changed"][0]["key"], json!("0xaa"));
+        assert_eq!(value["changed"][0]["key"], json!("inv-1"));
         assert_eq!(value["changed"][0]["fields"][0]["field"], json!("outcome"));
         assert_eq!(value["changed"][0]["fields"][0]["before"], json!("pending"));
         assert_eq!(value["window"][1]["from_block"], json!(100));
