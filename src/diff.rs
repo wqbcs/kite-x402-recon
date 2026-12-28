@@ -205,6 +205,29 @@ pub fn to_json(diff: &ReportDiff, before: &str, after: &str) -> Value {
     })
 }
 
+/// Whether these bytes are a capture ledger rather than a report.
+///
+/// A ledger is one JSON record per line; a report is one JSON object with a
+/// `records` array. `diff` is defined on reports only, so recognising the other
+/// document is what lets the caller name the next step (`scan` it first) instead
+/// of repeating the JSON parser's complaint, which says nothing about what the
+/// file actually is.
+pub fn is_ledger(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let first = text.lines().find(|line| !line.trim().is_empty());
+    let Some(line) = first else {
+        return false;
+    };
+    let Ok(record) = serde_json::from_str::<Value>(line.trim()) else {
+        return false;
+    };
+    // `observed_at` is stamped on every ledger record as it is read and
+    // `amount_atomic` is the claim itself; a report has neither at the top level.
+    record.get("observed_at").is_some() && record.get("amount_atomic").is_some()
+}
+
 /// Compares two report documents.
 pub fn diff_reports(before: &Value, after: &Value) -> Result<ReportDiff, DiffError> {
     let before_records = records(before, "before")?;
@@ -426,6 +449,30 @@ mod tests {
         );
         assert_eq!(diff.exit_code(), 1);
         assert!(to_text(&diff).contains("changed  inv-1  outcome: pending -> matched"));
+    }
+
+    #[test]
+    fn a_capture_ledger_is_not_a_report() {
+        // One JSON record per line, which the parser reads as "not a JSON
+        // document"; the shape is what lets the caller name the next step.
+        let ledger = br#"{"id":"inv-1","pay_to":"0xabc","amount_atomic":"1000","observed_at":"2026-12-27T00:00:00Z"}
+{"id":"inv-2","pay_to":"0xabc","amount_atomic":"2000","observed_at":"2026-12-27T00:00:01Z"}
+"#;
+        assert!(is_ledger(ledger));
+        // Blank lines before the first record do not change the answer.
+        let padded = b"\n\n   \n{\"amount_atomic\":\"1\",\"observed_at\":\"now\"}\n";
+        assert!(is_ledger(padded));
+    }
+
+    #[test]
+    fn a_report_and_other_text_are_not_ledgers() {
+        let written = report(json!([record("0xaa", "matched", "1000")]));
+        assert!(!is_ledger(written.to_string().as_bytes()));
+        // A record with only one of the two markers is not enough evidence.
+        assert!(!is_ledger(br#"{"observed_at":"2026-12-27T00:00:00Z"}"#));
+        assert!(!is_ledger(br#"{"amount_atomic":"1000"}"#));
+        assert!(!is_ledger(b"not json at all\n"));
+        assert!(!is_ledger(b""));
     }
 
     #[test]

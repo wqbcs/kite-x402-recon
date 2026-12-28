@@ -26,6 +26,13 @@ All notable changes to this project are documented here. Format follows
   still matches on its hash, and two records claiming one transaction are still refused with `66`.
   Evidence: [`docs/evidence/2026-12-27-diff-id-key/`](docs/evidence/2026-12-27-diff-id-key/README.md).
 
+- `recon diff` names a capture ledger as one instead of repeating the parser. A ledger is one JSON
+  record per line, so the old answer was either `not a JSON document` or `not a report`, and neither
+  said what the file was or what to do with it. It now answers that the input is a capture ledger,
+  names `recon scan --format json --out <report>` as the step that turns it into a report, and exits
+  `66`. Comparing a ledger with a report stays refused: a report carries `outcome`, a ledger does
+  not, so pairing them would read the report's field as drift.
+
 ### Fixed
 - The gate no longer depends on which second it runs in.
   `a_resume_finishes_a_run_killed_between_the_window_and_the_checkpoint` staged its "the window

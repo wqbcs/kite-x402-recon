@@ -2174,6 +2174,19 @@ fn diff_files(before: &std::path::Path, after: &std::path::Path, json: bool) -> 
                 return ExitCode::from(74);
             }
         };
+        // Checked before parsing: a one-record ledger is also valid JSON, so the
+        // parser would accept it and the report check would answer "not a
+        // report" — true, and silent about the file being a ledger that needs a
+        // scan first.
+        if kite_x402_recon::diff::is_ledger(&bytes) {
+            tracing::error!(
+                "{} is a capture ledger (one JSON record per line), not a report: \
+                 scan it first (`recon scan --format json --out <report>`) and compare \
+                 the two reports",
+                path.display()
+            );
+            return ExitCode::from(66);
+        }
         match serde_json::from_slice::<serde_json::Value>(&bytes) {
             Ok(document) => documents.push(document),
             Err(e) => {

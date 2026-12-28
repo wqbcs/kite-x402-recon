@@ -1,0 +1,2 @@
+2026-12-28T00:27:33.208409Z ERROR recon: D:\xinjian\contributions\PR\kite-rs\kite-x402-recon\fixtures\ledger.jsonl is a capture ledger (one JSON record per line), not a report: scan it first (`recon scan --format json --out <report>`) and compare the two reports
+

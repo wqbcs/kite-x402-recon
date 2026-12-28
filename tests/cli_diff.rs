@@ -161,6 +161,25 @@ fn a_file_that_is_not_json_cannot_be_compared() {
 }
 
 #[test]
+fn a_capture_ledger_is_named_as_one_and_points_at_scan() {
+    // The ledger is the file an operator actually keeps; handing it to `diff`
+    // used to answer "not a JSON document", which is true and says nothing about
+    // what to do next.
+    let dir = work_dir("ledger");
+    let report = write(&dir, "report.json", r#"{"records":[]}"#);
+    let ledger = write(
+        &dir,
+        "ledger.jsonl",
+        "{\"id\":\"inv-1\",\"pay_to\":\"0xabc\",\"amount_atomic\":\"1000\",\"observed_at\":\"2026-12-27T00:00:00Z\"}\n",
+    );
+    let output = diff(&ledger, &report, false);
+    assert_eq!(output.status.code(), Some(66), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(message.contains("is a capture ledger"), "{message}");
+    assert!(message.contains("recon scan --format json"), "{message}");
+}
+
+#[test]
 fn a_grown_confirmation_count_is_not_drift() {
     // `confirmations` moves with the tip on every re-run. If it counted as
     // drift, every daily comparison would report a change and the one that

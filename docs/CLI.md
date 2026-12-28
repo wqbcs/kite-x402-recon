@@ -569,9 +569,10 @@ range in the later report explains an appearance without anything having gone wr
 | --- | --- | --- |
 | `window …`, `run …`, then `no drift  N record(s) unchanged` | 0 | Nothing moved. |
 | the same header, one line per drift, then `drift  A appeared, D disappeared, C changed, N unchanged` | 1 | Something moved; the lines name it. |
-| an error naming why | 66 | The pair cannot be compared: different `chain_id`, one hash claimed twice in one report, a record with neither `tx_hash` nor `id`, or a document without `records`. |
+| an error naming why | 66 | The pair cannot be compared: different `chain_id`, one `id` or `tx_hash` claimed twice in one report, a record with neither, or a document without `records`. A capture ledger is named as one, with the command that turns it into a report (below). |
 | `cannot read …` | 74 | A file is missing or unreadable. |
 
+A **capture ledger** is not a report: it is one JSON record per line, so the parser either rejects it or reads it as an object without `records`, and either message leaves the reader to guess what the file is. Naming the shape lets the answer say what to do: `this is a capture ledger … scan it first (`recon scan --format json --out <report>`) and compare the two reports`, exit `66`. `diff` still refuses to compare a ledger with a report — they do not carry the same fields, and pairing them would read "the report has an outcome" as drift.
 `--json` prints one object with `before`, `after`, `generated_at`, `mode`, `chain_id`, `window`
 (both ranges), `appeared`, `disappeared`, `changed` (with `fields: [{field, before, after}]`),
 `unchanged` and `drift`.
