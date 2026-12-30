@@ -194,6 +194,102 @@ fn a_missing_file_is_an_io_error_not_a_verdict() {
     );
 }
 
+/// Rewrite a report's `summary` and re-seal it, so the document is exactly what
+/// its own digest claims — the only way to tell "incoherent" from "edited".
+fn reseal(path: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => panic!("cannot read {}: {e}", path.display()),
+    };
+    let mut document = match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(document) => document,
+        Err(e) => panic!("{} is not JSON: {e}", path.display()),
+    };
+    edit(&mut document);
+    let digest = match kite_x402_recon::fingerprint::of_document(&document) {
+        Ok(digest) => digest,
+        Err(e) => panic!("cannot seal {}: {e}", path.display()),
+    };
+    document["fingerprint"] = serde_json::Value::String(digest);
+    let sealed = match serde_json::to_string_pretty(&document) {
+        Ok(text) => text,
+        Err(e) => panic!("cannot re-serialise {}: {e}", path.display()),
+    };
+    if let Err(e) = std::fs::write(path, sealed) {
+        panic!("cannot rewrite {}: {e}", path.display());
+    }
+}
+
+#[test]
+fn a_sealed_report_that_contradicts_itself_is_refused_rather_than_passed() {
+    // The digest is correct, so the file is exactly the document that was
+    // produced — and the summary no longer adds up. A third party reading it
+    // cannot use the counts, so "ok" would be the wrong answer even though the
+    // bytes are authentic.
+    let dir = work_dir("shape");
+    let path = published_report(&dir);
+    reseal(&path, |document| {
+        let total = document["summary"]["total"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("summary.total is not a number: {document}"));
+        document["summary"]["total"] = serde_json::json!(total + 1);
+    });
+
+    let output = verify(&dir, &path, false);
+    assert_eq!(output.status.code(), Some(66), "{}", stdout(&output));
+    let said = stdout(&output);
+    assert!(said.starts_with("fingerprint ok  "), "{said}");
+    assert!(said.contains("shape       disagrees: 1"), "{said}");
+    assert!(
+        said.contains("summary.total is 8 but records holds 7"),
+        "the problem must name both numbers: {said}"
+    );
+}
+
+#[test]
+fn a_summary_that_agrees_with_its_records_passes_with_the_shape_line() {
+    let dir = work_dir("shape-ok");
+    let path = published_report(&dir);
+    // Change something outside the summary and the records, then re-seal: the
+    // file is new, and it still hangs together.
+    reseal(&path, |document| {
+        document["window_minutes"] = serde_json::json!(61);
+    });
+    let output = verify(&dir, &path, false);
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert!(
+        stdout(&output).contains("shape       ok"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn the_json_answer_names_the_shape_problems() {
+    let dir = work_dir("shape-json");
+    let path = published_report(&dir);
+    reseal(&path, |document| {
+        document["summary"]["pending"] = serde_json::json!(99);
+    });
+    let output = verify(&dir, &path, true);
+    assert_eq!(output.status.code(), Some(66), "{}", stdout(&output));
+    let said = match serde_json::from_str::<serde_json::Value>(&stdout(&output)) {
+        Ok(value) => value,
+        Err(e) => panic!("stdout is not one JSON object ({e}):\n{}", stdout(&output)),
+    };
+    assert_eq!(said["verdict"], "ok");
+    let problems = match said["shape"]["problems"].as_array() {
+        Some(problems) => problems,
+        None => panic!("no shape problems in {said}"),
+    };
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.as_str() == Some("summary.pending is 99 but records holds 1")),
+        "{problems:?}"
+    );
+}
+
 #[test]
 fn the_json_answer_carries_the_three_values_ci_needs() {
     let dir = work_dir("json");

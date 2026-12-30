@@ -2062,12 +2062,17 @@ fn write_stdout(text: &str) -> std::io::Result<()> {
     out.flush()
 }
 
-/// Verify a received report document against the fingerprint it carries.
+/// Verify a received report document against the fingerprint it carries, then
+/// against itself.
 ///
 /// The answer has three shapes because there are three actions: the document is
 /// the one that was produced (`0`), it changed after the digest was taken (`1`,
 /// stop and ask who edited it), or it cannot answer at all (`66`, do not call
-/// it forged — an older report simply has no digest to compare).
+/// it forged — an older report simply has no digest to compare). A document that
+/// passes the digest but contradicts itself — a summary whose counts disagree
+/// with the records, an outcome outside the five the reconciler emits — is also
+/// `66`: the bytes may be the ones produced, and the report still cannot be used
+/// as evidence of anything.
 fn verify_report(path: &std::path::Path, json: bool) -> ExitCode {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
@@ -2106,12 +2111,21 @@ fn verify_report(path: &std::path::Path, json: bool) -> ExitCode {
         ("unverifiable", 66)
     };
 
+    // The fingerprint proves the bytes; it cannot prove the document agrees with
+    // itself. A report whose summary contradicts its records is unusable to a
+    // third party even when the digest is correct, so both answers are reported
+    // and the weaker one decides the exit code: an edited body (`1`) outranks an
+    // incoherent one (`66`), which outranks a clean pass (`0`).
+    let shape = kite_x402_recon::shape::check(&document);
+    let code = if code == 0 && !shape.ok() { 66 } else { code };
+
     let text = if json {
         serde_json::json!({
             "report": path.display().to_string(),
             "verdict": verdict,
             "claimed": verification.claimed,
             "recomputed": verification.recomputed,
+            "shape": if shape.ok() { serde_json::Value::Null } else { serde_json::json!({ "problems": shape.problems }) },
         })
         .to_string()
     } else {
@@ -2144,6 +2158,14 @@ fn verify_report(path: &std::path::Path, json: bool) -> ExitCode {
                         .push("reason      the document carries no fingerprint member".to_string()),
                 }
                 lines.push(format!("recomputed  {}", verification.recomputed));
+            }
+        }
+        if shape.ok() {
+            lines.push("shape       ok".to_string());
+        } else {
+            lines.push(format!("shape       disagrees: {}", shape.problems.len()));
+            for problem in &shape.problems {
+                lines.push(format!("  {problem}"));
             }
         }
         lines.join("\n")

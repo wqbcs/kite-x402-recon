@@ -22,6 +22,7 @@ pub mod rate_limit;
 pub mod reconcile;
 pub mod report;
 pub mod server;
+pub mod shape;
 
 use std::path::Path;
 use std::sync::Arc;

@@ -17,6 +17,16 @@ All notable changes to this project are documented here. Format follows
   as one object. Reads the two files only: no config, no chain, no ledger. Evidence:
   [`docs/evidence/2026-12-25-diff/`](docs/evidence/2026-12-25-diff/README.md).
 
+- `recon verify` now reads a report against itself, not only against its digest. The fingerprint
+  proves the bytes are the ones that were produced; it cannot prove the document means what it says —
+  a summary edited *and* re-sealed is a correct digest over an incoherent report. Every answer carries
+  a `shape` line and the JSON answer a `shape` member: `summary.total` against `records`, each
+  per-outcome count against the records carrying that outcome, `summary.orphans` against `orphans`,
+  `duplicates` against `unknown` (a duplicate is counted inside `unknown`), and every `outcome`
+  against the five the reconciler emits. A report that disagrees with itself exits `66` while still
+  reporting `fingerprint ok` — authentic bytes, unusable evidence. An edited body still outranks it
+  with `1`. What it deliberately cannot do: tell whether a number is *true*. Evidence:
+  [`docs/evidence/2026-12-30-verify-shape/`](docs/evidence/2026-12-30-verify-shape/README.md).
 ### Changed
 
 - `recon diff` matches records on the ledger `id` first and the `tx_hash` second. Keying on the

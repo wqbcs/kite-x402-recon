@@ -525,10 +525,24 @@ Three answers, because there are three different actions:
 | `fingerprint ok  <path>  sha256:…` | 0 | This file is the document that was produced. |
 | `fingerprint mismatch  <path>`, then `claimed` and `recomputed` | 1 | The body changed after the digest was taken. Stop and ask who edited it. |
 | `fingerprint unverifiable  <path>`, a `reason`, then the digest of what is there | 66 | No usable `sha256:…` claim — a report from before one existed, a malformed claim, or a file that is not one JSON object. This is not a forgery verdict. |
+| `shape       disagrees: N`, then one line per problem | 66 | The digest is correct and the report still contradicts itself: a summary count that disagrees with the records it summarises, an orphan count that disagrees with `orphans`, more `duplicates` than `unknown`, or an `outcome` outside `matched`/`pending`/`mismatched`/`failed`/`unknown`. Authentic bytes, unusable report. |
 
-`--json` prints one object, `{report, verdict, claimed, recomputed}`, with `verdict` one of `ok`,
+`--json` prints one object, `{report, verdict, claimed, recomputed, shape}`, with `verdict` one of `ok`,
 `mismatch`, `unverifiable`, so a pipeline never has to parse prose. `claimed` is `null` when the
-document carries no member (or a non-string one).
+document carries no member (or a non-string one); `shape` is `null` when the report agrees with
+itself and `{problems: […]}` otherwise.
+
+Every answer also carries a `shape` line, because the fingerprint and the shape answer different
+questions. The digest proves the bytes are the ones that were produced; it cannot prove the
+document means what it says — a summary edited *and* re-sealed is still a valid digest over an
+incoherent report. `verify` therefore reads the report against itself: `summary.total` against
+`records`, each per-outcome count against the records carrying that outcome, `summary.orphans`
+against `orphans`, `duplicates` against `unknown` (a duplicate is counted inside `unknown`), and
+every `outcome` against the five the reconciler emits. An empty problem list prints `shape       ok`.
+
+What the shape check cannot do: it cannot tell whether a number is *true*, only whether the report
+contradicts itself. A report that adds up can still rest on a search window that stopped too early,
+which is what `search`, `coverage` and `proven_window` are there to expose.
 
 What it does not do: it does not re-audit the evidence. A fingerprint proves the document did not
 change after it was written; it says nothing about whether the chain agreed with it. Re-run `scan`

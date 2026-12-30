@@ -1,0 +1,4 @@
+fingerprint ok  C:\Users\gwc\AppData\Local\Temp\recon-verify-shape-4f9bf618934d440ebbe067ca1961ca7e\report.json  sha256:3f25b2977ad96b7e6808957c86646d76796c097d72ff683a23ace833a814f0f5
+shape       disagrees: 1
+  summary.total is 8 but records holds 7
+
