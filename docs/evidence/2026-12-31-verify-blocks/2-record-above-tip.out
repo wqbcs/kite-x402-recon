@@ -1,0 +1,4 @@
+fingerprint ok  C:\Users\gwc\AppData\Local\Temp\recon-verify-blocks-225b0a23b13c49f6ad27785021c270f2\report.json  sha256:a104b96bdca51f0a016fca2bb803ec164a4226a72910bdc754179a9c655416ea
+shape       disagrees: 1
+  record 3 names block 1001, above the chain tip 1000 it was judged at
+

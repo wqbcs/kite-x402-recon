@@ -1,0 +1,1 @@
+tip=1000 window=700..1000 records=7 orphans=1

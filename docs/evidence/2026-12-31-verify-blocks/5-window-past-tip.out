@@ -1,0 +1,6 @@
+fingerprint ok  C:\Users\gwc\AppData\Local\Temp\recon-verify-blocks-225b0a23b13c49f6ad27785021c270f2\report.json  sha256:3d1272ff692fe263c216bca4b5665ece9c12c879b98a1c05264ae2670add7ba1
+shape       disagrees: 3
+  search.to_block is 1000 but chain_tip is 999; the window stops at the tip it was searched to
+  record 1 claims 11 confirmations at block 990, but tip 999 makes 10
+  record 2 claims 6 confirmations at block 995, but tip 999 makes 5
+

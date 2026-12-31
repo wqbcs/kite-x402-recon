@@ -27,6 +27,18 @@ All notable changes to this project are documented here. Format follows
   reporting `fingerprint ok` — authentic bytes, unusable evidence. An edited body still outranks it
   with `1`. What it deliberately cannot do: tell whether a number is *true*. Evidence:
   [`docs/evidence/2026-12-30-verify-shape/`](docs/evidence/2026-12-30-verify-shape/README.md).
+
+- `recon verify` also reads the blocks a report names against the chain it names. The report states
+  the tip it judged at and the range it searched, so `search.from_block` cannot run past
+  `search.to_block`, the window cannot end above `chain_tip` (`search_range` clamps it with
+  `to.min(tip)`), a record cannot settle in a block above that tip, an orphan has to sit inside the
+  window (`Reconciler::orphans` asks the chain for exactly that range), and a record carrying both
+  `block_number` and `confirmations` has to agree with `tip - block + 1`. Each is impossible on the
+  chain the same document describes, so a re-sealed file that names one is still authentic bytes and
+  unusable evidence: `fingerprint ok`, `shape       disagrees`, `66`. A record's block may sit
+  outside the window — that is what `outside_audited_range` reports, naming the block and the range
+  — so only the tip bounds a record. Evidence:
+  [`docs/evidence/2026-12-31-verify-blocks/`](docs/evidence/2026-12-31-verify-blocks/README.md).
 ### Changed
 
 - `recon diff` matches records on the ledger `id` first and the `tx_hash` second. Keying on the

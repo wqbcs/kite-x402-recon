@@ -525,7 +525,7 @@ Three answers, because there are three different actions:
 | `fingerprint ok  <path>  sha256:…` | 0 | This file is the document that was produced. |
 | `fingerprint mismatch  <path>`, then `claimed` and `recomputed` | 1 | The body changed after the digest was taken. Stop and ask who edited it. |
 | `fingerprint unverifiable  <path>`, a `reason`, then the digest of what is there | 66 | No usable `sha256:…` claim — a report from before one existed, a malformed claim, or a file that is not one JSON object. This is not a forgery verdict. |
-| `shape       disagrees: N`, then one line per problem | 66 | The digest is correct and the report still contradicts itself: a summary count that disagrees with the records it summarises, an orphan count that disagrees with `orphans`, more `duplicates` than `unknown`, or an `outcome` outside `matched`/`pending`/`mismatched`/`failed`/`unknown`. Authentic bytes, unusable report. |
+| `shape       disagrees: N`, then one line per problem | 66 | The digest is correct and the report still contradicts itself: a summary count that disagrees with the records it summarises, an orphan count that disagrees with `orphans`, more `duplicates` than `unknown`, an `outcome` outside `matched`/`pending`/`mismatched`/`failed`/`unknown`, or a block above the tip the report names. Authentic bytes, unusable report. |
 
 `--json` prints one object, `{report, verdict, claimed, recomputed, shape}`, with `verdict` one of `ok`,
 `mismatch`, `unverifiable`, so a pipeline never has to parse prose. `claimed` is `null` when the
@@ -539,6 +539,14 @@ incoherent report. `verify` therefore reads the report against itself: `summary.
 `records`, each per-outcome count against the records carrying that outcome, `summary.orphans`
 against `orphans`, `duplicates` against `unknown` (a duplicate is counted inside `unknown`), and
 every `outcome` against the five the reconciler emits. An empty problem list prints `shape       ok`.
+
+The report also names the chain its numbers sit on, so that is read too: `search.from_block` cannot
+run past `search.to_block`, the window cannot end above `chain_tip` (`search_range` clamps it with
+`to.min(tip)`), a record's `block_number` cannot be above that tip, an `orphan` is a log hit inside
+the window by construction, and a record carrying both `block_number` and `confirmations` has to
+agree with `tip - block + 1`, which is how [`ARCHITECTURE.md`](ARCHITECTURE.md) defines the count.
+A record's block *may* sit outside the window — that is what `outside_audited_range` reports, naming
+the block and the range — so the window bounds orphans, while only the tip bounds a record.
 
 What the shape check cannot do: it cannot tell whether a number is *true*, only whether the report
 contradicts itself. A report that adds up can still rest on a search window that stopped too early,

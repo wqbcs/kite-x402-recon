@@ -2,9 +2,10 @@
 //!
 //! The fingerprint answers "are these the bytes that were produced". It does not
 //! answer "does this document mean what it says": a summary whose counts do not
-//! match the records it summarises, or an outcome outside the five the reconciler
-//! emits, is a report that a third party cannot use — and the fingerprint over it
-//! is a perfectly correct fingerprint of an incoherent document.
+//! match the records it summarises, an outcome outside the five the reconciler
+//! emits, or a receipt at a block above the tip the report names is a document a
+//! third party cannot use — and the fingerprint over it is a perfectly correct
+//! fingerprint of an incoherent document.
 //!
 //! Every rule here is decidable from the document alone, which is what makes it
 //! a check `verify` can run where the file landed: no config, no ledger, no
@@ -103,7 +104,110 @@ pub fn check(document: &Value) -> Shape {
         }
     }
 
+    check_blocks(&mut shape, object, records);
+
     shape
+}
+
+/// Check the blocks the report names against the chain it names.
+///
+/// The report states the tip every verdict was judged at and the block range it
+/// searched, so the blocks it lists have to sit on that chain: `search_range`
+/// clamps the window to the tip, an orphan is a log hit inside the window by
+/// construction, and `confirmations` is derived, not measured — `ARCHITECTURE.md`
+/// defines it as `tip - block + 1`. A document whose members disagree about which
+/// blocks exist cannot be read as evidence, however well its digest checks out.
+///
+/// Only what the document says is compared: a record's block may sit outside the
+/// window (that is what `outside_audited_range` reports, naming the block), so
+/// the window bounds every orphan but only the tip bounds a record.
+fn check_blocks(shape: &mut Shape, object: &Map<String, Value>, records: &[Value]) {
+    let tip = match object.get("chain_tip").and_then(Value::as_u64) {
+        Some(tip) => Some(tip),
+        None => {
+            shape
+                .problems
+                .push("the document carries no chain_tip block".to_string());
+            None
+        }
+    };
+    let window = match object.get("search").and_then(Value::as_object) {
+        Some(search) => match (
+            search.get("from_block").and_then(Value::as_u64),
+            search.get("to_block").and_then(Value::as_u64),
+        ) {
+            (Some(from), Some(to)) => {
+                if from > to {
+                    shape.problems.push(format!(
+                        "search.from_block is {from} but search.to_block is {to}; a window cannot run backwards"
+                    ));
+                }
+                Some((from, to))
+            }
+            _ => {
+                shape
+                    .problems
+                    .push("search carries no from_block and to_block pair".to_string());
+                None
+            }
+        },
+        None => {
+            shape
+                .problems
+                .push("the document carries no search window".to_string());
+            None
+        }
+    };
+
+    if let (Some(tip), Some((_, to))) = (tip, window) {
+        if to > tip {
+            shape.problems.push(format!(
+                "search.to_block is {to} but chain_tip is {tip}; the window stops at the tip it was searched to"
+            ));
+        }
+    }
+
+    for (index, record) in records.iter().enumerate() {
+        let position = index + 1;
+        let Some(block) = record.get("block_number").and_then(Value::as_u64) else {
+            continue;
+        };
+        let Some(tip) = tip else { continue };
+        if block > tip {
+            shape.problems.push(format!(
+                "record {position} names block {block}, above the chain tip {tip} it was judged at"
+            ));
+            continue;
+        }
+        // `confirmations` is absent on a record without a receipt, and the
+        // reconciler never writes it without the block it counts from.
+        if let Some(claimed) = record.get("confirmations").and_then(Value::as_u64) {
+            let derived = tip - block + 1;
+            if claimed != derived {
+                shape.problems.push(format!(
+                    "record {position} claims {claimed} confirmations at block {block}, but tip {tip} makes {derived}"
+                ));
+            }
+        }
+    }
+
+    let Some((from, to)) = window else {
+        return;
+    };
+    let Some(orphans) = object.get("orphans").and_then(Value::as_array) else {
+        return;
+    };
+    for (index, orphan) in orphans.iter().enumerate() {
+        let Some(block) = orphan.get("block_number").and_then(Value::as_u64) else {
+            continue;
+        };
+        if block < from || block > to {
+            shape.problems.push(format!(
+                "orphan {} names block {block}, outside the searched window {from}..={to}",
+                index + 1
+            ));
+        }
+    }
 }
 
 /// The count a summary member holds, when it holds one at all.
@@ -139,15 +243,23 @@ mod tests {
     use serde_json::json;
 
     /// A coherent three-record report: one matched, one pending, one mismatched.
+    ///
+    /// Two of the records name the block they settled at, and each one's
+    /// confirmations are the ones `tip - block + 1` derives for tip 1000.
     fn report() -> Value {
         json!({
             "mode": "mock",
             "chain_id": 2368,
             "receiver": "0x2222222222222222222222222222222222222222",
+            "chain_tip": 1000,
+            "search": {
+                "from_block": 900, "to_block": 1000,
+                "lookback_blocks": 100, "block_seconds": 12
+            },
             "records": [
-                {"id": "a", "outcome": "matched"},
-                {"id": "b", "outcome": "pending"},
-                {"id": "c", "outcome": "mismatched"}
+                {"id": "a", "outcome": "matched", "block_number": 990, "confirmations": 11},
+                {"id": "b", "outcome": "pending", "block_number": 995, "confirmations": 6},
+                {"id": "c", "outcome": "mismatched", "block_number": 998}
             ],
             "orphans": [],
             "summary": {
@@ -250,6 +362,8 @@ mod tests {
     #[test]
     fn an_empty_report_is_coherent() {
         assert!(check(&json!({
+            "chain_tip": 1000,
+            "search": {"from_block": 1000, "to_block": 1000, "lookback_blocks": 0, "block_seconds": 12},
             "records": [],
             "orphans": [],
             "summary": {
@@ -270,6 +384,93 @@ mod tests {
         assert_eq!(
             check(&document).problems,
             vec!["summary carries no failed count".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_receipt_above_the_tip_is_not_on_the_chain_it_names() {
+        let mut document = report();
+        document["records"][2]["block_number"] = json!(1001);
+        assert_eq!(
+            check(&document).problems,
+            vec![
+                "record 3 names block 1001, above the chain tip 1000 it was judged at".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_window_that_ends_past_the_tip_was_not_searched() {
+        let mut document = report();
+        document["search"]["to_block"] = json!(1001);
+        assert_eq!(
+            check(&document).problems,
+            vec![
+                "search.to_block is 1001 but chain_tip is 1000; the window stops at the tip it was searched to"
+                    .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_window_that_runs_backwards_is_named() {
+        let mut document = report();
+        document["search"]["from_block"] = json!(1001);
+        assert_eq!(
+            check(&document).problems,
+            vec![
+                "search.from_block is 1001 but search.to_block is 1000; a window cannot run backwards"
+                    .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn confirmations_that_do_not_follow_from_the_tip_are_named() {
+        // `ARCHITECTURE.md` defines confirmations as `tip - block + 1`; a record
+        // at block 990 under tip 1000 holds eleven, not ten.
+        let mut document = report();
+        document["records"][0]["confirmations"] = json!(10);
+        assert_eq!(
+            check(&document).problems,
+            vec![
+                "record 1 claims 10 confirmations at block 990, but tip 1000 makes 11".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn an_orphan_outside_the_searched_window_is_named() {
+        // `Reconciler::orphans` asks the chain for transfers inside the window, so
+        // an orphan outside it did not come from this run.
+        let mut document = report();
+        document["orphans"] = json!([{"tx_hash": "0xaa", "block_number": 899}]);
+        document["summary"]["orphans"] = json!(1);
+        assert_eq!(
+            check(&document).problems,
+            vec!["orphan 1 names block 899, outside the searched window 900..=1000".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_document_without_a_tip_or_a_window_is_not_silently_ok() {
+        let mut without_tip = report();
+        without_tip
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("fixture is an object"))
+            .remove("chain_tip");
+        assert_eq!(
+            check(&without_tip).problems,
+            vec!["the document carries no chain_tip block".to_string()]
+        );
+        let mut without_window = report();
+        without_window
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("fixture is an object"))
+            .remove("search");
+        assert_eq!(
+            check(&without_window).problems,
+            vec!["the document carries no search window".to_string()]
         );
     }
 }
