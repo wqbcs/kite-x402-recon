@@ -39,6 +39,17 @@ All notable changes to this project are documented here. Format follows
   outside the window — that is what `outside_audited_range` reports, naming the block and the range
   — so only the tip bounds a record. Evidence:
   [`docs/evidence/2026-12-31-verify-blocks/`](docs/evidence/2026-12-31-verify-blocks/README.md).
+
+- `recon verify` also reads the keys the report keeps on its two record lists. Records are keyed
+  through an `IdPool`, which renames a repeat to `#2` rather than letting one row hide another, so two
+  records with one `id` did not come from one run; and `Reconciler::orphans` drops every transfer whose
+  hash a record already carries before it calls anything unaccounted for, so a hash on both lists says
+  the same transfer was and was not accounted for. Hashes are compared lowercased, the way that filter
+  compares them, so `0xAA` and `0xaa` are one hash; orphan hashes are deliberately not required to be
+  distinct, because one transaction can emit several `Transfer` logs (a batch payout) and that is a
+  report the reconciler does write. Evidence:
+  [`docs/evidence/2027-01-01-verify-identities/`](docs/evidence/2027-01-01-verify-identities/README.md).
+
 ### Changed
 
 - `recon diff` matches records on the ledger `id` first and the `tx_hash` second. Keying on the

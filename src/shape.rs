@@ -12,6 +12,8 @@
 //! chain. That is also the limit — nothing here can tell whether a number is
 //! *true*, only whether the report's own members contradict each other.
 
+use std::collections::HashMap;
+
 use serde_json::{Map, Value};
 
 /// The outcomes the reconciler emits, in the order the summary counts them.
@@ -105,8 +107,60 @@ pub fn check(document: &Value) -> Shape {
     }
 
     check_blocks(&mut shape, object, records);
+    check_identities(
+        &mut shape,
+        records,
+        object
+            .get("orphans")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice),
+    );
 
     shape
+}
+
+/// Check that the two record lists keep their own keys.
+///
+/// The reconciler keys records through an `IdPool`, which renames a repeat to
+/// `#2` instead of overwriting it, and it removes every record's hash from the
+/// candidate transfers before it calls anything an orphan — `orphans()` filters
+/// on the `consumed` set. A report that repeats an id, or that names the same
+/// hash on both lists, was therefore not written by one run: one transfer cannot
+/// be both accounted for and unaccounted for, however plausible each line reads
+/// on its own. Hashes are compared lowercased, which is how the filter compares
+/// them; ids are compared as they are written.
+///
+/// Orphan hashes are deliberately not required to be distinct: one transaction
+/// can emit several `Transfer` logs (a batch payout), so two orphans of the same
+/// hash are a shape the reconciler does emit.
+fn check_identities(shape: &mut Shape, records: &[Value], orphans: Option<&[Value]>) {
+    let mut ids: HashMap<&str, usize> = HashMap::new();
+    let mut hashes: HashMap<String, usize> = HashMap::new();
+    for (index, record) in records.iter().enumerate() {
+        let position = index + 1;
+        if let Some(id) = record.get("id").and_then(Value::as_str) {
+            if let Some(first) = ids.insert(id, position) {
+                shape.problems.push(format!(
+                    "record {position} repeats the id {id:?} of record {first}"
+                ));
+            }
+        }
+        if let Some(hash) = record.get("tx_hash").and_then(Value::as_str) {
+            hashes.entry(hash.to_ascii_lowercase()).or_insert(position);
+        }
+    }
+    let Some(orphans) = orphans else { return };
+    for (index, orphan) in orphans.iter().enumerate() {
+        let Some(hash) = orphan.get("tx_hash").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(position) = hashes.get(&hash.to_ascii_lowercase()) {
+            shape.problems.push(format!(
+                "orphan {} names a hash record {position} already accounts for, so it is not unaccounted for",
+                index + 1
+            ));
+        }
+    }
 }
 
 /// Check the blocks the report names against the chain it names.
@@ -472,5 +526,48 @@ mod tests {
             check(&without_window).problems,
             vec!["the document carries no search window".to_string()]
         );
+    }
+
+    #[test]
+    fn a_record_id_that_repeats_is_named() {
+        // Records are keyed through an `IdPool`, which renames a repeat to `#2`
+        // rather than letting one row hide another.
+        let mut document = report();
+        document["records"][1]["id"] = json!("a");
+        assert_eq!(
+            check(&document).problems,
+            vec!["record 2 repeats the id \"a\" of record 1".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_hash_on_both_lists_is_named() {
+        // `orphans()` drops every transfer whose hash a record already carries,
+        // so one transfer cannot appear as accounted for and unaccounted for.
+        let mut document = report();
+        document["records"][0]["tx_hash"] = json!("0xAA");
+        document["orphans"] = json!([{"tx_hash": "0xaa", "block_number": 950}]);
+        document["summary"]["orphans"] = json!(1);
+        assert_eq!(
+            check(&document).problems,
+            vec![
+                "orphan 1 names a hash record 1 already accounts for, so it is not unaccounted for"
+                    .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn two_orphans_of_one_transaction_are_allowed() {
+        // A batch payout emits several `Transfer` logs, so the same hash twice is
+        // a shape the reconciler does write and not a contradiction.
+        let mut document = report();
+        document["records"][0]["tx_hash"] = json!("0xaa");
+        document["orphans"] = json!([
+            {"tx_hash": "0xbb", "block_number": 950},
+            {"tx_hash": "0xbb", "block_number": 950}
+        ]);
+        document["summary"]["orphans"] = json!(2);
+        assert!(check(&document).ok());
     }
 }

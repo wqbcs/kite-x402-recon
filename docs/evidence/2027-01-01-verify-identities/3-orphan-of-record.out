@@ -1,0 +1,3 @@
+fingerprint ok  D:\xinjian\contributions\PR\kite-rs\kite-x402-recon\docs\evidence\2027-01-01-verify-identities\work\report.json  sha256:880a8b42460eafc816f96833f7d008f3c34228b4fa6a9bb7c9e0fcaaf417be9a
+shape       disagrees: 1
+  orphan 2 names a hash record 1 already accounts for, so it is not unaccounted for
