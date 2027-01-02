@@ -1,0 +1,3 @@
+fingerprint ok  D:\xinjian\contributions\PR\kite-rs\kite-x402-recon\docs\evidence\2027-01-02-verify-labels\work\report.json  sha256:df06d3cb49e907c074e0e53c422542dcfd94e84c10d831ed531aa66e7623183c
+shape       disagrees: 1
+  generated_at "yesterday" is not a 20-character timestamp

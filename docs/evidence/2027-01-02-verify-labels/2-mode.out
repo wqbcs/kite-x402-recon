@@ -1,0 +1,3 @@
+fingerprint ok  D:\xinjian\contributions\PR\kite-rs\kite-x402-recon\docs\evidence\2027-01-02-verify-labels\work\report.json  sha256:043c5331c7a792243e56586698c54bd5c4a7aed3e206b00882a11ce09970e111
+shape       disagrees: 1
+  mode "production" is neither live nor mock, the only modes the reconciler runs in

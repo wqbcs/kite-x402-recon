@@ -540,6 +540,12 @@ incoherent report. `verify` therefore reads the report against itself: `summary.
 against `orphans`, `duplicates` against `unknown` (a duplicate is counted inside `unknown`), and
 every `outcome` against the five the reconciler emits. An empty problem list prints `shape       ok`.
 
+What the document says it is is read too, because that is what decides whether a reader may treat it as
+evidence at all: `mode` has to be `live` or `mock` (`ChainMode` parses nothing else, and the field is
+why a fixture run cannot be passed off as on-chain), `generated_at` has to be the RFC 3339 second in UTC
+the run wrote, and every `orphans` entry has to be an `OrphanTransfer` object. The stamp is read for its
+shape and its ranges, never against the clock: an old report is not an incoherent one.
+
 The report also names the chain its numbers sit on, so that is read too: `search.from_block` cannot
 run past `search.to_block`, the window cannot end above `chain_tip` (`search_range` clamps it with
 `to.min(tip)`), a record's `block_number` cannot be above that tip, an `orphan` is a log hit inside

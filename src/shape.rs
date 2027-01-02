@@ -115,6 +115,7 @@ pub fn check(document: &Value) -> Shape {
             .and_then(Value::as_array)
             .map(Vec::as_slice),
     );
+    check_labels(&mut shape, object);
 
     shape
 }
@@ -264,6 +265,86 @@ fn check_blocks(shape: &mut Shape, object: &Map<String, Value>, records: &[Value
     }
 }
 
+/// Check what the report says it is.
+///
+/// `mode` decides whether a reader may treat the file as on-chain evidence at
+/// all — it is the reason a fixture run cannot be mistaken for one — and it comes
+/// from `ChainMode`, which only parses `live` and `mock`. `generated_at` is the
+/// stamp the run wrote, one RFC 3339 second in UTC, and `orphans` is a list of
+/// `OrphanTransfer` values, so an orphan is an object. A document that says
+/// `production`, carries prose in its stamp, or lists a bare string as an orphan
+/// was not written by the reconciler, whatever its digest proves.
+///
+/// Nothing here reads the clock: the stamp only has to *be* a stamp, since an old
+/// report is not an incoherent one.
+fn check_labels(shape: &mut Shape, object: &Map<String, Value>) {
+    match object.get("mode").and_then(Value::as_str) {
+        Some("live" | "mock") => {}
+        Some(other) => shape.problems.push(format!(
+            "mode {other:?} is neither live nor mock, the only modes the reconciler runs in"
+        )),
+        None => shape
+            .problems
+            .push("the document carries no mode string".to_string()),
+    }
+    match object.get("generated_at").and_then(Value::as_str) {
+        Some(stamp) => {
+            if let Some(reason) = stamp_problem(stamp) {
+                shape
+                    .problems
+                    .push(format!("generated_at {stamp:?} {reason}"));
+            }
+        }
+        None => shape
+            .problems
+            .push("the document carries no generated_at stamp".to_string()),
+    }
+    if let Some(orphans) = object.get("orphans").and_then(Value::as_array) {
+        for (index, orphan) in orphans.iter().enumerate() {
+            if !orphan.is_object() {
+                shape
+                    .problems
+                    .push(format!("orphan {} is not an object", index + 1));
+            }
+        }
+    }
+}
+
+/// Why this stamp is not the `YYYY-MM-DDTHH:MM:SSZ` the reconciler writes.
+fn stamp_problem(stamp: &str) -> Option<&'static str> {
+    let bytes = stamp.as_bytes();
+    if bytes.len() != 20 {
+        return Some("is not a 20-character timestamp");
+    }
+    let digits =
+        |range: std::ops::Range<usize>| range.into_iter().all(|i| bytes[i].is_ascii_digit());
+    let shaped = digits(0..4)
+        && bytes[4] == b'-'
+        && digits(5..7)
+        && bytes[7] == b'-'
+        && digits(8..10)
+        && bytes[10] == b'T'
+        && digits(11..13)
+        && bytes[13] == b':'
+        && digits(14..16)
+        && bytes[16] == b':'
+        && digits(17..19)
+        && bytes[19] == b'Z';
+    if !shaped {
+        return Some("is not shaped YYYY-MM-DDTHH:MM:SSZ");
+    }
+    let number = |from: usize| stamp[from..from + 2].parse::<u32>().unwrap_or(u32::MAX);
+    let (month, day, hour) = (number(5), number(8), number(11));
+    let (minute, second) = (number(14), number(17));
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return Some("names a month or day outside the calendar");
+    }
+    if hour > 23 || minute > 59 || second > 60 {
+        return Some("names a clock reading out of range");
+    }
+    None
+}
+
 /// The count a summary member holds, when it holds one at all.
 fn count(summary: &Map<String, Value>, key: &str) -> Option<usize> {
     summary
@@ -305,6 +386,7 @@ mod tests {
             "mode": "mock",
             "chain_id": 2368,
             "receiver": "0x2222222222222222222222222222222222222222",
+            "generated_at": "2026-12-03T00:00:00Z",
             "chain_tip": 1000,
             "search": {
                 "from_block": 900, "to_block": 1000,
@@ -416,6 +498,8 @@ mod tests {
     #[test]
     fn an_empty_report_is_coherent() {
         assert!(check(&json!({
+            "mode": "mock",
+            "generated_at": "2026-12-03T00:00:00Z",
             "chain_tip": 1000,
             "search": {"from_block": 1000, "to_block": 1000, "lookback_blocks": 0, "block_seconds": 12},
             "records": [],
@@ -525,6 +609,57 @@ mod tests {
         assert_eq!(
             check(&without_window).problems,
             vec!["the document carries no search window".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_mode_the_reconciler_never_runs_in_is_named() {
+        // `ChainMode` parses `live` and `mock` and nothing else; the field exists
+        // so a fixture run cannot be read as on-chain evidence.
+        let mut document = report();
+        document["mode"] = json!("production");
+        assert_eq!(
+            check(&document).problems,
+            vec![
+                "mode \"production\" is neither live nor mock, the only modes the reconciler runs in"
+                    .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stamp_that_is_not_a_stamp_is_named() {
+        for (stamp, reason) in [
+            ("yesterday", "is not a 20-character timestamp"),
+            ("2026-12-03 00:00:00Z", "is not shaped YYYY-MM-DDTHH:MM:SSZ"),
+            (
+                "2026-13-03T00:00:00Z",
+                "names a month or day outside the calendar",
+            ),
+            ("2026-12-03T24:00:00Z", "names a clock reading out of range"),
+        ] {
+            let mut document = report();
+            document["generated_at"] = json!(stamp);
+            assert_eq!(
+                check(&document).problems,
+                vec![format!("generated_at {stamp:?} {reason}")],
+                "{stamp}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_orphan_that_is_not_an_object_is_named() {
+        // Orphans are `OrphanTransfer` values; a bare hash is not one of them.
+        let mut document = report();
+        document["orphans"] = json!(["0xaa"]);
+        document["summary"]["orphans"] = json!(1);
+        let problems = check(&document).problems;
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem == "orphan 1 is not an object"),
+            "{problems:?}"
         );
     }
 

@@ -50,6 +50,13 @@ All notable changes to this project are documented here. Format follows
   report the reconciler does write. Evidence:
   [`docs/evidence/2027-01-01-verify-identities/`](docs/evidence/2027-01-01-verify-identities/README.md).
 
+- `recon verify` also reads what the report says it is, because that is what decides whether a reader may
+  treat the file as evidence at all. `mode` has to be `live` or `mock` — `ChainMode` parses nothing else,
+  and the field exists so a fixture run cannot be passed off as on-chain — `generated_at` has to be the
+  one RFC 3339 UTC second the run wrote (shape and ranges, never the clock: an old report is not an
+  incoherent one), and every `orphans` entry has to be an `OrphanTransfer` object rather than a bare hash.
+  Evidence: [`docs/evidence/2027-01-02-verify-labels/`](docs/evidence/2027-01-02-verify-labels/README.md).
+
 ### Changed
 
 - `recon diff` matches records on the ledger `id` first and the `tx_hash` second. Keying on the
